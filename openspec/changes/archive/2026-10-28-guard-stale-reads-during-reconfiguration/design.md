@@ -301,8 +301,10 @@ clears it:
   (e.g. device removed, required resources missing) freed the context before `ctx->taskHandle` was
   written. The write was also unsynchronized with readers that take `ctx->mtx`. The scheduler now
   holds its own reference, and holds `ctx->mtx` from before the device becomes pending until the
-  handle is stored. The startup path in D6 uses delay 0, so this change makes the race far more
-  reachable.
+  handle is stored. The base code's startup path also uses delay 0, so this change doesn't make the
+  race more reachable in production; it needs a task that fails at once, and the stray write is
+  silent without a memory sanitizer. The new unit tests hit it deterministically, which is how it
+  was found.
 - Removal right after scheduling (pre-existing): a removal that ran between the device becoming
   pending and the handle being stored read handle 0, could not cancel the not-yet-run task, and fell
   back to signalling and waiting for it. Because the scheduler now holds `ctx->mtx` across both steps,
