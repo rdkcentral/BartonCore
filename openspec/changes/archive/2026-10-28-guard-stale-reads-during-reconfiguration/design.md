@@ -1,552 +1,645 @@
+# Design: Guard stale reads during device reconfiguration
+
+Make public reads of a device that is being reconfigured safe without changing the public API: the stored record is replaced in one step, writes made during the reconfiguration are kept, and clients are told what changed. Also order startup readiness after reconfiguration flagging and fix the reconfiguration lifecycle defects this work depends on.
+
 ## Context
 
-`BCoreClient` is the public GObject API through which clients query and mutate device state. Most
-query functions (`b_core_client_get_device_by_id()`, `get_device_by_uri()`, `get_endpoint_by_id()`,
-`get_endpoint_by_uri()`, `get_resource_by_uri()`, and the list getters) call directly into the
-internal `deviceServiceGet*` backend and return a GObject or `GList*`, with no notion of service or
-device state. Only `read_resource()` and `read_metadata()` currently expose a `GError **`.
+Reconfiguration (`reconfigureDeviceTask()` in `core/src/deviceService.c`) rebuilds an existing device on its own delayed-task thread when its device class version or an endpoint profile version changed, when its `reconfigurationRequired` metadata is set, or when a driver requests it after a firmware upgrade. It takes a snapshot of the stored device, builds a new `icDevice` through the driver (`configureDevice()`, `fetchInitialResourceValues()`, `registerResources()`), copies custom data from the snapshot into the new device (`yoinkCustomizedDeviceData()`), then deletes the stored record (`jsonDatabaseRemoveDeviceById()`) and adds the new one (`finalizeNewDevice()` → `jsonDatabaseAddDevice()`) with events disabled.
 
-Reconfiguration (`reconfigureDeviceTask()` in `core/src/deviceService.c`) rebuilds a device on its own
-delayed-task thread: it constructs a new `icDevice`, then `jsonDatabaseRemoveDeviceById()` the old
-one and `finalizeNewDevice()` the new one. During that window a concurrent read can observe the old
-device (about to be replaced), nothing, or a partially-updated view — all "stale".
+That leaves four problems for public reads, all present on `main`:
 
-Current readiness flow in `subsystemManagerReadyForDevicesCallback()`:
+- Between the delete and the add, the device has no record. A read in that window finds nothing: `get_device_by_id()` returns `NULL`, `read_metadata()` of a device-level URI succeeds with no value (the database treats an unknown device-level metadata URI as accessible), a read of an endpoint-level metadata URI fails as not accessible, a list omits the device, and a metadata write fails. If the add fails, the device is gone for good.
+- Custom data is copied from the snapshot, so metadata written after the snapshot is lost. Resource updates made after the snapshot are applied to the record about to be replaced, or dropped when the resource exists only in the new model (`updateResource()` silently ignores a resource it cannot find).
+- The rebuilt device is saved without events, so a client that read the old model is never told it changed.
+- `subsystemManagerReadyForDevicesCallback()` publishes readiness (`READY_FOR_DEVICE_OPERATION`) before it schedules the startup reconfigurations, so clients that wait for readiness and then load every device read the old models.
 
-```
-set subsystemsReadyForDevices = true
-sendDeviceServiceStatusEvent(ReadyForDeviceOperation)   <-- clients unblock here
-startDeviceInitialization()                             <-- queues async per-device reconfig
-```
+Evidence from a downstream client's integration tests shaped this design. One of its services loads its view of all sensor endpoints, and their metadata, once at startup and then relies on events. On every boot observed (21 of 21, across Barton 4.2.0, `main` and an earlier version of this change), that load overlapped a startup reconfiguration, so its view was built from the old model and never corrected. On some boots it read inside the delete-to-add gap: an empty device-level metadata read left a zone without its cloud identifier, so the alarm reported the wrong device (a CI failure, reproduced deterministically by forcing that one read into the gap), and a failed endpoint-level metadata read made the service drop a zone for the whole boot. The same service treats any failed read as "absent" and never retries.
 
-`deviceServiceIsReadyForDeviceOperation()` returns `true` from that point until shutdown, so a
-global readiness check cannot detect an in-progress reconfiguration. A per-device primitive already
-exists — `deviceServiceIsReconfigurationPending(uuid)`, backed by the `pendingReconfiguration`
-hash map that `deviceServiceRemoveDevice()` already consults (via `waitForOrCancelPendingReconfiguration()`).
+## References
+
+- `core/src/database/jsonDatabase.c` — The device database: a mutex-protected in-memory cache (`devices`, `resourcesByUri`) backed by one storage file per device, which determines how a replacement can be made atomic for readers.
+- BartonCommon `storageSave()` (`libs/config/c`) — Writes a temporary file and renames it over the target, keeping a `.bak`, so saving a device under its existing key never leaves the file missing.
+- `docs/USING_BARTON_GUIDE.md` — Client guidance for readiness and reconfiguration, updated by this change.
+- `docs/barton-device-service-architecture.md` — The architecture document. It does not describe reconfiguration or the database swap, so it needs no change.
 
 ## Goals / Non-Goals
 
 **Goals:**
-- Public single-device reads never hand back data for a device that is mid-reconfiguration; instead
-  they return a distinct, actionable error (`B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING`).
-- The same reads return `B_CORE_SERVICE_STATE_ERROR_NOT_READY` before the service is ready for device
-  operation.
-- Do not make anything worse for clients that ignore the new errors: no empty lists, no refused commands.
-- Close the startup race so no observer sees "ready" before affected devices are gated.
+
+- A public read during a reconfiguration returns the device as it was before, never "missing", and never fails because of the reconfiguration. No public signature changes.
+- Metadata written, and resource values updated, while a reconfiguration runs survive it.
+- Clients that handle `resource-updated` learn which values a reconfiguration changed, and every client can learn when it finished.
+- At startup, devices needing reconfiguration are flagged before readiness is published.
+- A failed save keeps the stored record; a record deleted during the reconfiguration is not restored.
+- The reconfiguration lifecycle this relies on (pending state, cancellation, timed waits, shutdown) is correct.
 
 **Non-Goals:**
-- Making the reconfiguration DB swap atomic.
-- Changing reconfiguration triggers or algorithm.
-- Gating internal (non-public) call paths.
+
+- Refusing or blocking reads while a device is reconfiguring (D1).
+- Delaying readiness until startup reconfigurations finish (D1).
+- Reaching a client that loads its view before connecting to the change signals.
+- Changing reconfiguration triggers or how drivers rebuild a device, including drivers that reset live values to defaults when they cannot read the device.
+- Replaying changes made through paths other than `updateResource()`.
+- Coordinating synchronization with removal and reconfiguration (D6).
+- Adding or removing endpoints through reconfiguration, and reporting such changes with endpoint events (D4).
 
 ## Decisions
 
-### D1: Gate in the public API layer, never the internal backend
-`reconfigureDeviceTask()` itself calls `deviceServiceGetDevice(uuid)` to build the replacement
-device. Gating `deviceServiceGetDevice()` / `deviceServiceGetResourceByUri()` would break
-reconfiguration. Therefore all gating lives in `api/c/src/barton-core-client.c`, which calls the
-existing readiness/pending predicates before delegating to the backend. Internal callers that
-consume device data (e.g. `deviceEventProducer.c` emitting `device-added`/`device-recovered`) use the
-backend directly rather than the gated public getters.
+### D1: Serve the stored record; fix the replacement instead of the reads
 
-The gate finds the owning device of a URI with `deviceUriGetDeviceUuid()`, which lives in
-`core/src/device/icDevice.c` next to `deviceUriIsValid()` and the other URI builders, so the URI
-layout rule is coded once in core rather than re-derived in the API layer. It is declared in the
-core-internal `core/src/deviceUri.h`, not in the deprecated private headers.
+**Decision:** Public reads keep their current behavior during a reconfiguration and return the stored record, which is the old model until the reconfiguration commits. Correctness comes from the commit: it is atomic for readers (D2), keeps writes made in the meantime (D3) and reports what changed (D4).
 
+**Alternatives considered:**
+
+- *Refuse reads with a retryable error (`DEVICE_RECONFIGURING`, `NOT_READY`).* This was the first version of this change: six single-device reads and `write_metadata` gained `GError **` (a breaking change) and failed while the device was pending. It was dropped after testing it with the downstream client. With the client minimally adapted to the new signatures (passing `NULL`), every boot that reconfigured a device dropped all of that device's zones, where the unchanged client passed the same test: the refusal lasted the whole reconfiguration rather than the ~1 ms gap, and the client treats a failed read as "absent". It also left list getters serving the old model (an error there would hide devices), so clients still needed the completion event, and it made every client choose a retry policy for a state that can last 30 minutes.
+- *Block reads until the reconfiguration finishes.* Non-breaking, and it would hide the old model too, but a read could block for up to 30 minutes (sleepy Zigbee) unless bounded, after which it returns the old model anyway; it ties up client threads and IPC pools; and a read made from a driver callback or event handler on the reconfiguration's own thread would wait for itself, the class of ordering bug that dominated the reviews of the first version.
+- *Delay readiness until startup reconfigurations finish.* It hides the startup window from clients that wait for readiness, but it covers neither runtime reconfigurations nor clients that do not wait for readiness (the downstream service above starts from its own startup sequence), its delay is bounded only by the slowest driver, and it holds back pairing and everything else that waits for readiness. It can be added later on top of this design.
+
+**Rationale:** The damaging failures observed came from the delete-to-add gap, not from reading the old model. Removing the gap and reporting changes helps every client without any client change, and no client gets worse. Reading the old model before the commit is inherent: the new model does not exist yet, so the only alternatives are an error or a wait, both of which cost clients more.
+
+**Trade-offs:** A client that reads during a reconfiguration sees the old model until the commit (milliseconds for most devices, up to minutes for unreachable or sleepy ones). A client that keeps a copy must handle the change events to be corrected, and must connect to them before loading (D4).
+
+---
+
+### D2: Replace the record in one step under the database lock
+
+**Decision:** Add `jsonDatabaseReplaceDevice()`. Under the database mutex it looks up the stored record, lets the caller merge live data into the replacement (D3), saves the replacement under the same storage key, and only then swaps the cache entry (removing the old URI entries and adding the new ones). Every database read takes the same mutex, so a reader sees either the old record or the new one. If the device has no stored record, the merge declines, or the save fails, the stored record is left unchanged and the call returns `false`. A record deleted after the reconfiguration's last check is therefore not restored, which also closes the window the base code had between that check and the swap.
+
+```c
+// core/src/database/jsonDatabase.h
+/**
+ * Called by jsonDatabaseReplaceDevice() with the database lock held, to merge data from the record currently stored
+ * (liveDevice) into its replacement (newDevice) before the replacement is saved. It must not call back into the
+ * database. Return false to abandon the replacement and keep the stored record.
+ */
+typedef bool (*jsonDatabaseReplaceMergeFunc)(const icDevice *liveDevice, icDevice *newDevice, void *context);
+
+/**
+ * Atomically replace a device's stored record with a new one. Readers see either the old record or the new one,
+ * never neither. The new record is saved over the old one; if saving fails, the old record is kept.
+ *
+ * @param device the fully populated replacement, with URIs set. Caller still owns it. If merge is not NULL it is
+ * modified by the merge, so on return it matches what was stored.
+ * @param merge optional callback that merges live data into the replacement (see jsonDatabaseReplaceMergeFunc)
+ * @param mergeContext passed to merge
+ * @param previous optional; on success, receives a copy of the record that was replaced (caller destroys it)
+ *
+ * @return true on success; false if the device is not stored, the merge declined, or the replacement could not be
+ * saved. On false the stored record is unchanged.
+ */
+bool jsonDatabaseReplaceDevice(icDevice *device,
+                               jsonDatabaseReplaceMergeFunc merge,
+                               void *mergeContext,
+                               icDevice **previous);
 ```
-   client (Python / reference app / cloud)
-        | g_object / GError **
-        v
-  +-------------------------------+
-  |  barton-core-client.c         |   <-- NEW: readiness + per-device gate here
-  |  b_core_client_get_*()        |
-  +-------------------------------+
-        | (only when allowed)
-        v
-  +-------------------------------+
-  |  core/src/deviceService.c     |   <-- UNCHANGED gating; used by reconfig task
-  |  deviceServiceGet*            |
-  +-------------------------------+
+
+```c
+// core/src/database/jsonDatabase.c
+bool jsonDatabaseReplaceDevice(icDevice *device,
+                               jsonDatabaseReplaceMergeFunc merge,
+                               void *mergeContext,
+                               icDevice **previous)
+{
+    bool retval = false;
+
+    if (device == NULL || device->uuid == NULL)
+    {
+        icLogWarn(LOG_TAG, "Cannot replace NULL device or device with NULL uuid");
+        return false;
+    }
+
+    pthread_mutex_lock(&mtx);
+
+    DeviceCacheEntry *liveEntry = hashMapGet(devices, device->uuid, strlen(device->uuid) + 1);
+    if (liveEntry == NULL)
+    {
+        icLogWarn(LOG_TAG, "%s: device %s is not stored; not replacing it", __func__, device->uuid);
+    }
+    else if (merge != NULL && merge(liveEntry->device, device, mergeContext) == false)
+    {
+        icLogWarn(LOG_TAG, "%s: merge declined for device %s; keeping the stored record", __func__, device->uuid);
+    }
+    else if (saveDevice(device) == false)
+    {
+        icLogError(
+            LOG_TAG, "%s: failed to save replacement for device %s; keeping the stored record", __func__, device->uuid);
+    }
+    else
+    {
+        // The new record is on disk. Swap the cache entry; the lock keeps readers from seeing neither.
+        icDevice *oldDevice = deviceClone(liveEntry->device);
+        hashMapDelete(devices, device->uuid, strlen(device->uuid) + 1, freeDevicesItem);
+
+        if (loadDeviceIntoCache(deviceClone(device)))
+        {
+            retval = true;
+        }
+        else
+        {
+            icLogError(LOG_TAG,
+                       "%s: failed to cache replacement for device %s; restoring the old record",
+                       __func__,
+                       device->uuid);
+            if (loadDeviceIntoCache(deviceClone(oldDevice)) == false || saveDevice(oldDevice) == false)
+            {
+                icLogError(LOG_TAG, "%s: failed to restore the old record for device %s", __func__, device->uuid);
+            }
+        }
+
+        if (retval && previous != NULL)
+        {
+            *previous = oldDevice;
+        }
+        else
+        {
+            deviceDestroy(oldDevice);
+        }
+    }
+
+    pthread_mutex_unlock(&mtx);
+
+    return retval;
+}
 ```
 
-### D2: New error domain `BCoreServiceStateError`, range 300–399
-Follows the existing interval-of-100 convention in `barton-core-client.h` (ReadResource 1–99,
-Zigbee 100–199, ReadMetadata 200–299). New codes: `B_CORE_SERVICE_STATE_ERROR_NOT_READY = 300`,
-`B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING = 301`, emitted via the existing `B_CORE_CLIENT_ERROR` quark.
+**Alternative considered:** Keep delete-then-add but hold a new lock across both from `deviceService.c`. Rejected: every reader would need the new lock, and a failed add would still lose the device. Saving first and swapping the cache second, both under the existing database lock, needs no new lock and keeps the old record on failure.
 
-### D3: Add `GError **err` only to gated functions that lack one (BREAKING)
-The gated functions are `get_device_by_id/uri`, `get_endpoint_by_id/uri`, `get_resource_by_uri`,
-`read_resource`, `read_metadata` and `write_metadata`; six of them gain `GError **err`
-(`read_resource`/`read_metadata` already had it). This is the only mechanism that lets callers
-distinguish "busy, retry" from "not found" (`NULL`). The header already carries a TODO anticipating a
-breaking major bump for error-code namespacing, so this aligns. Alternatives considered and rejected:
-- *Return `NULL` only*: cannot distinguish reconfiguring from not-found; silent data loss.
-- *Signal-only (emit an event)*: asynchronous, racy, and doesn't bind the error to the call.
-- *`GError **` on every getter/mutator for uniformity*: functions that are never gated (D4, D5)
-  would carry an error that never fires, breaking every caller for no behavior.
+**Rationale:** `storageSave()` already replaces a file atomically (temporary file and rename, with a `.bak`), so saving under the existing key never leaves the device without a file on disk either; the previous design's exposure to a crash between delete and add is gone.
 
-The new `GError **` reports only the two service-state codes. A missing target, or a backend write
-that fails, still returns `NULL`/`FALSE` without setting it, as before this change (`read_resource`
-already returns `NULL` without an error for a missing resource). This departs from the GLib
-convention that a `NULL`/`FALSE` return from a function taking a `GError **` always sets it. Adding
-codes such as "not found" and "write failed" was considered and deliberately left out: callers that
-treat `NULL`/`None` as "not found" would then get errors (in Python, exceptions) for an ordinary miss,
-which is a further behavior change beyond what stale-read protection needs. Callers distinguish the
-outcomes by checking `err` first: set to a `BCoreServiceStateError` code means retry later (other
-codes are the function's existing errors, such as `read_resource`'s and `read_metadata`'s own), and
-unset with `NULL`/`FALSE` means not found or failed.
+**Trade-offs:** The database lock is held a little longer than for an add (the merge, a clone of the stored device and a file write). The rare failure to load the new record into the cache after a successful save restores the old record in the cache and on disk.
 
-### D4: Single-device reads are gated; list getters are not
-- Single-device reads (`get_device_by_id/uri`, `get_endpoint_by_id/uri`, `get_resource_by_uri`,
-  `read_resource`, `read_metadata`) resolve the owning device UUID and check readiness; if the service
-  is ready and the device is pending → `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING`. Readiness takes
-  precedence, so a call that fails both reports `NOT_READY`.
-- List getters (`get_devices`, `get_devices_by_device_class`, `get_devices_by_subsystem`,
-  `get_endpoints_by_profile`, `get_metadata_by_uri`, `query_resources_by_uri`) are not gated at all
-  and keep their signatures. They include reconfiguring devices (except in the instant the swap replaces
-  the record, a known limitation): such a device still exists (it can
-  be removed, operated, and has metadata), so omitting it makes "busy" indistinguishable from
-  "removed" with no accompanying `device-removed` event. Clients that reconcile their own records
-  against a list would delete it, and because reconfiguration used to announce nothing, a client whose
-  initial load missed the device would never learn it exists.
-- List getters do not get a `NOT_READY` gate either. The failure mode is the same: a caller that
-  ignores the error sees an empty list, which looks like "no devices". A client that loads the device
-  list at startup without waiting for readiness, and treats a failed list as an empty one, would read
-  zero devices and delete its copies of them. Before readiness the database is already loaded, so the
-  list is accurate apart from details that a pending reconfiguration is about to change, which D7 makes
-  recoverable.
+---
 
-### D5: Gate metadata writes, not resource writes or commands
-- `write_resource` and `execute_resource` are not gated and keep their signatures. They act on the
-  live device, and the data they change mostly survives the swap: the rebuilt device re-reads resource
-  values from the device, and labels are re-read at swap time. A write that lands after the rebuilt
-  device has read its initial values still reaches the device, but its stored value is replaced by the
-  earlier reading until the device next reports (pre-existing; closing it needs the swap and the
-  write path to be serialized, a separate change). A device is "pending" from the moment
-  reconfiguration is *scheduled*, which includes the 60 s post-OTA delay and, for sleepy Zigbee
-  devices, up to `RECONFIGURATION_TIMEOUT_SEC` (30 min) waiting for a check-in. Refusing commands for
-  that long (door locks, thermostats, security keypads) would cost more than it protects. Gating
-  wildcard writes would also make broadcast writes (e.g. a security state sent to every keypad)
-  all-or-nothing whenever any one matched device was pending.
-- `write_metadata` is gated. `yoinkCustomizedDeviceData()` copies device and endpoint metadata from
-  the snapshot `reconfigureDeviceTask()` takes when it starts, so a metadata write made while pending
-  would be overwritten by the swap and silently lost. Refusing it with a retryable error is strictly
-  better. Its error contract is unchanged otherwise: a backend failure still returns `FALSE` without an
-  error, as `write_resource`/`execute_resource` do; a dedicated "write failed" code is out of scope.
-- `read_resource` stays gated for the whole pending window, even though writes don't. It resolves the
-  stored resource record and, except for never-cache readable resources (which the driver reads live),
-  returns that record's stored value. The record, its value, and the endpoint and resource identities
-  it resolves are exactly what the swap replaces.
-- `change_resource_mode` and `open_commissioning_window` are not gated. The rebuilt device takes
-  resource modes from the driver, so a mode change is lost on reconfiguration whenever it was made;
-  gating doesn't help. Opening a commissioning window doesn't read or write device data.
+### D3: Carry custom data over from the live record and replay updates made while the task ran
+
+**Decision:** The merge callback, run under the database lock, carries device and endpoint metadata, the date added and endpoint labels over from the record as stored at commit time (instead of the snapshot), and then applies the resource updates recorded while the reconfiguration task ran. Updates are recorded in `updateResource()`, only while the task is running (not during a scheduled delay, which keeps the list bounded by the reconfiguration itself), excluding the high-frequency `dateLastContacted`; the task clears the list when it takes its snapshot, because earlier updates are in the snapshot already and replaying them could overwrite fresher values the driver read. A replayed update to a resource the new model does not have is dropped, as it would be after the swap. If a stored endpoint is missing from the rebuilt device, the merge declines and the stored record is kept (as `yoinkCustomizedDeviceData()` did).
+
+```c
+// core/src/deviceService.c
+// A resource update made while its device was being reconfigured.
+typedef struct
+{
+    char *endpointId; // NULL for a device-level resource
+    char *resourceId;
+    char *value;
+    uint64_t timeMillis;
+} RecordedResourceUpdate;
+
+// In struct ReconfigureDeviceContext:
+//     pthread_mutex_t recordedUpdatesMtx;
+//     icLinkedList *recordedUpdates; // RecordedResourceUpdate, in call order
+
+static void RecordResourceUpdateDuringReconfiguration(const char *deviceUuid,
+                                                      const char *endpointId,
+                                                      const char *resourceId,
+                                                      const char *newValue)
+{
+    if (deviceUuid == NULL || resourceId == NULL || strcmp(COMMON_DEVICE_RESOURCE_DATE_LAST_CONTACTED, resourceId) == 0)
+    {
+        return;
+    }
+
+    g_autoptr(ReconfigureDeviceContext) ctx = NULL;
+
+    mutexLock(&reconfigurationControlMutex);
+    if (pendingReconfiguration != NULL)
+    {
+        ReconfigureDeviceContext *pending =
+            hashMapGet(pendingReconfiguration, (char *) deviceUuid, (uint16_t) (strlen(deviceUuid) + 1));
+        if (pending != NULL && pending->running == true)
+        {
+            ctx = acquireReconfigureDeviceContext(pending);
+        }
+    }
+    mutexUnlock(&reconfigurationControlMutex);
+
+    if (ctx == NULL)
+    {
+        return;
+    }
+
+    RecordedResourceUpdate *update = calloc(1, sizeof(RecordedResourceUpdate));
+    update->endpointId = strdupOpt(endpointId);
+    update->resourceId = strdup(resourceId);
+    update->value = strdupOpt(newValue);
+    update->timeMillis = getCurrentUnixTimeMillis();
+
+    pthread_mutex_lock(&ctx->recordedUpdatesMtx);
+    linkedListAppend(ctx->recordedUpdates, update);
+    pthread_mutex_unlock(&ctx->recordedUpdatesMtx);
+}
+
+static bool MergeLiveDeviceDataForReconfiguration(const icDevice *liveDevice, icDevice *newDevice, void *context)
+{
+    ReconfigureDeviceContext *ctx = context;
+
+    linkedListDestroy(newDevice->metadata, (linkedListItemFreeFunc) metadataDestroy);
+    newDevice->metadata = CloneMetadataList(liveDevice->metadata);
+
+    icDeviceResource *liveDateAdded = FindResourceInList(liveDevice->resources, COMMON_DEVICE_RESOURCE_DATE_ADDED);
+    icDeviceResource *newDateAdded = FindResourceInList(newDevice->resources, COMMON_DEVICE_RESOURCE_DATE_ADDED);
+    if (liveDateAdded != NULL && newDateAdded != NULL)
+    {
+        SetResourceValue(newDateAdded, liveDateAdded->value, liveDateAdded->dateOfLastSyncMillis);
+    }
+
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(liveDevice->endpoints);
+    while (linkedListIteratorHasNext(it) == true)
+    {
+        icDeviceEndpoint *liveEndpoint = linkedListIteratorGetNext(it);
+        icDeviceEndpoint *newEndpoint = FindEndpointInDevice(newDevice, liveEndpoint->id);
+        if (newEndpoint == NULL)
+        {
+            icLogError(LOG_TAG,
+                       "%s: failed to match endpoints for metadata migration! (%s not found)",
+                       __func__,
+                       liveEndpoint->id);
+
+            return false;
+        }
+
+        linkedListDestroy(newEndpoint->metadata, (linkedListItemFreeFunc) metadataDestroy);
+        newEndpoint->metadata = CloneMetadataList(liveEndpoint->metadata);
+
+        icDeviceResource *liveLabel = FindResourceInList(liveEndpoint->resources, COMMON_ENDPOINT_RESOURCE_LABEL);
+        icDeviceResource *newLabel = FindResourceInList(newEndpoint->resources, COMMON_ENDPOINT_RESOURCE_LABEL);
+        if (liveLabel != NULL && newLabel != NULL)
+        {
+            SetResourceValue(newLabel, liveLabel->value, liveLabel->dateOfLastSyncMillis);
+        }
+    }
+
+    pthread_mutex_lock(&ctx->recordedUpdatesMtx);
+    sbIcLinkedListIterator *updateIt = linkedListIteratorCreate(ctx->recordedUpdates);
+    while (linkedListIteratorHasNext(updateIt) == true)
+    {
+        RecordedResourceUpdate *update = linkedListIteratorGetNext(updateIt);
+        icLinkedList *resources = newDevice->resources;
+        if (update->endpointId != NULL)
+        {
+            icDeviceEndpoint *endpoint = FindEndpointInDevice(newDevice, update->endpointId);
+            resources = endpoint != NULL ? endpoint->resources : NULL;
+        }
+
+        // Updates of resources the rebuilt device doesn't have are dropped, as they would be after the swap.
+        icDeviceResource *resource = resources != NULL ? FindResourceInList(resources, update->resourceId) : NULL;
+        if (resource != NULL)
+        {
+            icLogDebug(LOG_TAG,
+                       "%s: replaying update made during reconfiguration: device=%s endpoint=%s resource=%s",
+                       __func__,
+                       newDevice->uuid,
+                       stringCoalesce(update->endpointId),
+                       update->resourceId);
+            SetResourceValue(resource, update->value, update->timeMillis);
+        }
+    }
+    pthread_mutex_unlock(&ctx->recordedUpdatesMtx);
+
+    return true;
+}
+```
+
+In `RunReconfiguration()`, before the snapshot:
+
+```c
+// core/src/deviceService.c
+    // Updates made before the snapshot below are already in it; only replay ones made after it.
+    pthread_mutex_lock(&ctx->recordedUpdatesMtx);
+    linkedListClear(ctx->recordedUpdates, DestroyRecordedResourceUpdate);
+    pthread_mutex_unlock(&ctx->recordedUpdatesMtx);
+```
+
+**Alternative considered:** Compare the live record with the snapshot at commit time and copy the values that changed. Rejected: it cannot recover an update to a resource that exists only in the new model, which the live record never had (the downstream label case).
+
+**Rationale:** Copying from the live record under the same lock as the swap leaves no window in which a metadata write can be lost. Recording at `updateResource()` covers driver reports and client resource writes, which reach the database through it.
+
+**Trade-offs:** Changes made through other paths (for example `deviceServiceUpdateEndpoint()` or a driver saving a resource directly) are not replayed. Recording takes `reconfigurationControlMutex` briefly on every `updateResource()` call.
+
+---
+
+### D4: Report changed values with `resource-updated`; leave endpoint changes to the completion event
+
+**Decision:** After a successful commit, compare the replaced record with the committed one and send `resource-updated` for each resource that emits events and whose value is new or changed, on the device and on endpoints present in both records. No `device-added`, `device-removed`, `endpoint-added` or `endpoint-removed` is sent. The completion event (D7) follows and is the cue to re-read the device for anything else, such as an endpoint the reconfiguration added. `fetchInitialResourceValues()` becomes optional during reconfiguration, as it already is during pairing: the Matter drivers do not provide it, and calling it unconditionally crashed every Matter reconfiguration (found by the new integration test).
+
+```c
+// core/src/deviceService.c
+static void SendResourceChangeEvents(icLinkedList *previousResources, icLinkedList *currentResources)
+{
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(currentResources);
+    while (linkedListIteratorHasNext(it) == true)
+    {
+        icDeviceResource *resource = linkedListIteratorGetNext(it);
+        if ((resource->mode & RESOURCE_MODE_EMIT_EVENTS) == 0)
+        {
+            continue;
+        }
+
+        icDeviceResource *previous =
+            previousResources != NULL ? FindResourceInList(previousResources, resource->id) : NULL;
+        bool changed =
+            previous == NULL ? resource->value != NULL : stringCompare(previous->value, resource->value, false) != 0;
+        if (changed == true)
+        {
+            sendResourceUpdatedEvent(resource, NULL);
+        }
+    }
+}
+/*
+ * Tell clients what a reconfiguration changed, with the event they already handle: resource-updated for each resource
+ * (that emits events) whose value is new or changed, on the device and on endpoints present in both records. Endpoints
+ * a reconfiguration adds are not reported here; clients learn of them from the completion event.
+ */
+static void SendReconfigurationChangeEvents(const icDevice *previous, icDevice *current)
+{
+    SendResourceChangeEvents(previous->resources, current->resources);
+
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(current->endpoints);
+    while (linkedListIteratorHasNext(it) == true)
+    {
+        icDeviceEndpoint *endpoint = linkedListIteratorGetNext(it);
+        icDeviceEndpoint *previousEndpoint = FindEndpointInDevice(previous, endpoint->id);
+        if (previousEndpoint != NULL)
+        {
+            SendResourceChangeEvents(previousEndpoint->resources, endpoint->resources);
+        }
+    }
+}
+/*
+ * Commit a rebuilt device: replace its stored record in one step (see jsonDatabaseReplaceDevice()), merging in live
+ * data and the updates recorded during the reconfiguration, then send the change events. The device is never without a
+ * record, and on failure (including a record removed meanwhile) the stored record is left as it is.
+ */
+static bool CommitReconfiguredDevice(ReconfigureDeviceContext *ctx, icDevice *newDevice)
+{
+    setUris(newDevice);
+
+    // if this device has the timezone resource, set it now (as finalizeNewDevice() does)
+    icDeviceResource *tzResource = deviceServiceFindDeviceResourceById(newDevice, COMMON_DEVICE_RESOURCE_TIMEZONE);
+    if (tzResource != NULL)
+    {
+        g_autoptr(BCorePropertyProvider) propertyProvider = deviceServiceConfigurationGetPropertyProvider();
+        char *posixTZ = b_core_property_provider_get_property_as_string(propertyProvider, POSIX_TIME_ZONE_PROP, NULL);
+        if (posixTZ != NULL)
+        {
+            deviceServiceWriteResource(tzResource->uri, posixTZ);
+            free(posixTZ);
+        }
+    }
+
+    icDevice *previous = NULL;
+    if (jsonDatabaseReplaceDevice(newDevice, MergeLiveDeviceDataForReconfiguration, ctx, &previous) == false)
+    {
+        return false;
+    }
+
+    icLogDebug(LOG_TAG, "device finalized:");
+    devicePrint(newDevice, "");
+
+    SendReconfigurationChangeEvents(previous, newDevice);
+    deviceDestroy(previous);
+
+    return true;
+}
+```
+
+```c
+// core/src/deviceService.c, RunReconfiguration()
+                else if (driver->fetchInitialResourceValues != NULL &&
+                         driver->fetchInitialResourceValues(driver->callbackContext, newDevice, initialValues) == false)
+```
+
+**Alternatives considered:**
+
+- *Only the completion event (`device-configuration-completed`), after which clients re-read the device.* Kept as well, but on its own it helps only clients written for it; `resource-updated` updates clients that already track resource changes.
+- *Also send `endpoint-added` and `endpoint-removed` for endpoints the device gained or lost.* Dropped from this change. A reconfiguration cannot remove an endpoint today (the merge declines, D3, so that event could never be sent), and adding endpoints through reconfiguration is not something clients or the reconfiguration flow are designed around yet. Handling endpoint changes during reconfiguration, including how to report them, is left to a separate change.
+
+**Rationale:** In the downstream tests, the label events produced by this change reached the client's existing resource handler and corrected its zones whenever the client had subscribed before the commit.
+
+**Trade-offs:** A client that loads its view before connecting to these signals misses events sent in between; no event can reach it. The guide and the list getters' docblocks tell clients to connect first. A large device can produce a burst of events. An endpoint added by a reconfiguration is reported only through the completion event. A driver that cannot read the device during a reconfiguration and falls back to defaults (for example a cloud driver without fresh data) now reports that reset through `resource-updated`, which it previously did silently; the reset itself is out of scope.
+
+---
+
+### D5: Public API documentation instead of new API
+
+**Decision:** No public signature changes. Document scoped assumptions on the API: the list getters say their results are copies and that a client keeping them should connect to `resource-updated` and `device-configuration-completed` before calling; the single-item getters say their result is a copy; `resource-updated` says it also fires on reconfiguration; `device-configuration-completed` says the device may have changed; `READY_FOR_DEVICE_OPERATION` says some devices may still be reconfiguring.
+
+**Alternative considered:** A non-breaking `b_core_client_is_reconfiguring(uuid)` query, or an `isReconfiguring` flag on returned devices. Rejected: reads already return a consistent record and clients are told when it changes, so a client would have nothing useful to do with the answer.
+
+**Rationale:** Clients that never read the guide or release notes still see the assumptions where they call the API.
+
+---
 
 ### D6: Close the startup window
-Readiness is split into two flags under `subsystemsAreReadyMutex`:
-- `subsystemsReadyForDevices` (internal): subsystems can serve devices. Set first, and used by the
-  startup reconfiguration's failure fallback, which can run during the pass. That fallback runs the
-  normal `DeviceSynchronizationTask()` (so drivers that don't implement `synchronizeDevice()` are
-  skipped, as on every other synchronization path) on the reconfiguration's own thread while the device
-  is still pending, as before this change, so a removal or shutdown waits for it as for the
-  reconfiguration, and gated reads stay refused until it has run. Queuing it instead, so the device
-  stopped being pending sooner, was tried and dropped: a removal could then delete the device while
-  the driver was still synchronizing it, and re-create driver state for it.
-- `deviceOperationsReady` (published): what `deviceServiceIsReadyForDeviceOperation()` returns, and
-  therefore the client gate, the status's `isReadyForDeviceOperation`/`isReadyForPairing`, and
-  discovery's driver filtering.
 
-`subsystemManagerReadyForDevicesCallback()` now runs:
+**Decision:** Readiness is split into two flags under `subsystemsAreReadyMutex`: `subsystemsReadyForDevices` (internal, set first and used by the startup reconfiguration's failure fallback) and `deviceOperationsReady` (what `deviceServiceIsReadyForDeviceOperation()` returns, and therefore the status's `isReadyForDeviceOperation`/`isReadyForPairing` and discovery's driver filtering). `subsystemManagerReadyForDevicesCallback()` runs the startup pass synchronously, marking every device that needs reconfiguring as pending, and only then sets `deviceOperationsReady`, notifies drivers and sends `READY_FOR_DEVICE_OPERATION`, unless shutdown has begun (checked under the mutex; shutdown sets its flag before clearing both readiness flags under the same mutex, so readiness is never re-published after it). `deviceServiceIsReadyForDeviceOperation()` also checks the shutting-down flag, a ready callback arriving after shutdown has begun is ignored, and shutdown waits (up to 120 s) for a startup pass in progress, since the pass now runs on the ready-callback thread rather than the thread pool shutdown already waited for; a pass on shutdown's own thread is not waited for. Shutdown is claimed atomically, so a second stop repeats nothing, and start returns false if a ready-event handler stopped the service during it.
 
-```
-set subsystemsReadyForDevices = true
-startDeviceInitialization()        <-- marks every device needing reconfiguration pending (synchronously)
-if not shutting down (checked under subsystemsAreReadyMutex):
-    set deviceOperationsReady = true    <-- readiness becomes observable here, and only here
-    notifyDriversForServiceStatusChange()
-    sendDeviceServiceStatusEvent(ReadyForDeviceOperation)
+```text
+subsystemManagerReadyForDevicesCallback():
+    set subsystemsReadyForDevices = true
+    startDeviceInitialization()        <-- marks every device needing reconfiguration pending (synchronously)
+    if not shutting down (checked under subsystemsAreReadyMutex):
+        set deviceOperationsReady = true    <-- readiness becomes observable here, and only here
+        notifyDriversForServiceStatusChange()
+        sendDeviceServiceStatusEvent(ReadyForDeviceOperation)
 ```
 
-No observer can see "ready" while a device awaiting startup reconfiguration is unflagged, whether it
-waits for the event, polls the status, or calls a gated function directly; before that point it gets
-`NOT_READY`. Setting a single flag later was rejected because the fallback above needs subsystem
-readiness during the pass. Driver notification moved after the pass because drivers read the status
-they are given (for example, a driver may start discovery only once the status reports
-`isReadyForPairing`), so notifying earlier would hand them a not-ready status.
+A failed startup reconfiguration falls back to `DeviceSynchronizationTask()` (renamed from `deviceInitializationTask()`, since it now only synchronizes), run on the reconfiguration's own thread while the device is still pending, as on the base code, so a removal or shutdown waits for it; drivers without `synchronizeDevice()` are skipped (the previous direct call crashed for them). A repeated pass (the subsystem manager can call the ready callback more than once) skips a device already pending and re-checks the others against their current record. `startDeviceInitialization()` decides with an internal `DeviceNeedsReconfiguring(const icDevice *)` on the devices it already loaded.
 
-As a consequence, startup synchronization and zero-delay reconfiguration can call a driver's
-`synchronizeDevice()`/`configureDevice()` before its `serviceStatusChanged()` sees the ready status;
-previously that notification came first. No in-tree driver depends on that order: only the Zigbee
-common driver wires `serviceStatusChanged()`, and no Zigbee driver implements the callback it
-forwards to.
+**Alternatives considered:** A single readiness flag set after the pass, rejected because the fallback needs subsystem readiness during the pass. Holding shutdown until an in-flight readiness notification was delivered, dropped because readiness already reads false once shutdown begins. Coordinating synchronization with removal and reconfiguration (deferring a synchronization during a removal or reconfiguration, removal waiting for a running synchronization, deferring a reconfiguration while one runs, and handing a skipped synchronization on), tried and dropped: each hand-off depended on which party finished first, and each fix for one order broke another.
 
-Shutdown can begin while the pass is running (a stop during startup). The pass stops scheduling once
-`deviceServiceIsShuttingDown()` is true, and readiness is published only if shutdown has not begun.
-That check runs under `subsystemsAreReadyMutex`, and shutdown sets its flag before clearing both
-readiness flags under the same mutex, so readiness is never re-published after shutdown clears it. A
-readiness notification that had already started before shutdown began (to drivers and with
-`READY_FOR_DEVICE_OPERATION`) can still be delivered after it; shutdown waits for it as part of the
-startup pass. Holding shutdown back until such a notification had been delivered was tried and
-dropped: it added a wait for little benefit, since readiness already reads false once shutdown has
-begun. The flag is claimed atomically, so a second stop, or one made while another is in progress, returns without
-repeating any of shutdown (overlapping stops are otherwise not supported; see the follow-up on
-serializing stop). Because the subsystem manager can deliver readiness from within
-`deviceServiceStart()` (when everything is already ready as drivers finish starting), a ready-event
-handler can stop the service before start returns; start then returns false rather than carry on.
-Readiness reported from a subsystem's own thread while start is still running isn't covered: a stop
-from there runs alongside the rest of start, which is not supported.
-`deviceServiceIsReadyForDeviceOperation()` also checks the shutting-down flag, so readiness ends the
-moment shutdown begins rather than when shutdown later clears the flags. A
-ready callback that arrives after shutdown has begun (e.g. a subsystem finishing a delayed
-initialization) is ignored entirely, so it can't re-raise `subsystemsReadyForDevices` either. Because
-the pass now runs on the ready-callback thread rather than the initializer thread pool (whose
-destruction shutdown already waited for), shutdown counts ready callbacks in flight and waits for them
-(up to 120 s, like the reconfiguration wait) before tearing down the thread pool and drivers they use.
-A callback on shutdown's own thread (a ready-event handler that stops the service) is not waited for.
+**Rationale:** Clients that wait for readiness see devices needing reconfiguration as such from the first moment readiness is observable.
 
-Other synchronizations are not coordinated with removal or reconfiguration, as on the base code: a
-synchronization from the startup pass can still run while the device is being removed, or while
-another reconfiguration of it (for example after a firmware upgrade) is pending or running. Coordinating them (deferring a synchronization during a removal or
-reconfiguration, removal waiting for a running synchronization, deferring a reconfiguration while a
-synchronization runs, and handing a skipped synchronization on when a reconfiguration fails, is
-cancelled or can't be scheduled) was tried and dropped: each hand-off depended on the order in which
-the parties finished, and each fix for one order broke another. This is left to a follow-up that
-gives each device one lifecycle record with explicit transitions (follow-up ticket 8).
+**Trade-offs:** Readiness is published slightly later (the version checks, and a metadata read per device whose versions match). Startup synchronization and zero-delay reconfiguration can now call a driver before its `serviceStatusChanged()` sees the ready status; no in-tree driver depends on the old order.
 
-The subsystem manager can invoke the ready callback more than once (from both subsystem
-initialization and "all drivers started", and again if a subsystem re-initializes). That is
-pre-existing, and no run-once guard was added because a repeated pass after a subsystem restart may be
-wanted. A repeated pass is safe: a device whose snapshot says it needs reconfiguring is skipped if it
-is already pending (an earlier pass is reconfiguring it, which covers synchronization; it stays pending
-through the database swap), and otherwise re-checked against its current record before scheduling (so a
-pass holding a snapshot taken before an earlier pass's reconfiguration finished does not reconfigure
-it again), and readiness is re-published idempotently.
-
-`startDeviceInitialization()` already holds every device from the database, so it decides with an
-internal `DeviceNeedsReconfiguring(const icDevice *)` instead of re-fetching each device; the public
-`deviceServiceDeviceNeedsReconfiguring(uuid)` wraps it. The per-device synchronization task is
-renamed `DeviceSynchronizationTask()`, since that is all it now does.
+---
 
 ### D7: Announce when a reconfiguration finishes
-Previously a reconfiguration was silent: the rebuilt device is persisted with events disabled
-(`finalizeNewDevice(newDevice, false, false)`), so a client that read a device before or during
-reconfiguration had no signal to re-read it. `reconfigureDeviceTask()` now emits, through
-`FinishReconfiguration()`, `device-configuration-completed` on success or `device-configuration-failed`
-on failure, with session discovery type `B_CORE_DISCOVERY_TYPE_NONE` to mark it as outside any
-discovery session.
-- Emitted after the device stops being reported as reconfiguring, so a listener can query the device
-  immediately without hitting `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING`, and can request a new
-  reconfiguration, which is scheduled normally. In one locked step the context leaves the pending map and
-  joins a list of finishing reconfigurations; it leaves that list once the event has been sent. Removal
-  and shutdown wait for finishing reconfigurations as well as pending ones, so a removal can't emit
-  `device-removed` ahead of this event and shutdown can't tear down the event producer while it is being
-  sent. For the whole of a device's removal, new reconfigurations of it are refused, and the removal
-  loops until none is pending or finishing, so none can run after it and re-save the device. A request
-  refused this way is kept and requested again if the removal fails, unless a reconfiguration of the
-  device is still running then (the removal gave up on it after its 60-second wait, or was made from a
-  handler on its thread). Reconfigurations of a device with no
-  stored record are refused: the record is checked before the insert, and again right after it (outside
-  the control lock, see Risks) with the insert backed out, so only a device deleted while the request is
-  being made can show as reconfiguring, and only until it is backed out. Every request, including one for
-  a device that already has a reconfiguration pending, goes through the same insert, so one made during a
-  removal is always deferred rather than dropped as a duplicate. A removal or shutdown started from the
-  event's own handler doesn't wait for that event, and a removal still waits at most 60 s in total.
-  The same goes for any event a running task sends on its own thread, such as the `metadata-updated`
-  event when it first marks the device as needing reconfiguration: each context records the thread
-  running its task, and removal and shutdown don't wait for a task running on their own thread (it
-  can't finish until they return to it). The task then checks whether the device is gone or shutdown
-  has begun and, if so, withdraws without an event rather than carry on against a removed device or a
-  torn-down service. The task makes the same check just before replacing the record, finishing as
-  failed instead, so it doesn't save back a device whose record is gone (removed from such a handler,
-  or by a removal that gave up its wait), except in the window between that check and the swap
-  (follow-up ticket 2), and doesn't replace a record once shutdown has begun. A removal still waiting
-  on another thread doesn't stop it: as before this change, the reconfiguration finishes (and is
-  reported as it went) and the removal then deletes the device. Failing a reconfiguration because a
-  removal asked it to stop was tried and dropped: when that removal then failed, the reconfiguration
-  was lost, and requesting it again needed hand-offs in both orders between the removal and the task,
-  each of which had gaps (merged flags, retries between deferrals, repeated failures). A removal made
-  once shutdown has begun, or that finds shutdown has begun once it has finished waiting, returns
-  without deleting the device, telling its driver or sending `device-removed`, since those are being
-  torn down.
-  Because removal and shutdown wait for the event, a client handler that blocks on the thread doing the
-  removal or stop holds that thread for up to 60 s or 120 s. The finishing steps (completion callback
-  while still pending → move to the finishing list → event → leave the finishing list) live in one
-  helper, `FinishReconfiguration()`, which makes that ordering explicit.
-- Skipped for any reconfiguration that finishes after shutdown has begun. The check isn't atomic with
-  shutdown starting: an event decided just before shutdown began can still be sent just after, and
-  shutdown waits for it (the task is still on the finishing list), so it is delivered before teardown, and when the device record no longer exists at the time of
-  sending, checked against the database rather than the task's snapshot. A failed save of the rebuilt
-  device removes the record and makes the reconfiguration a failure (`finalizeNewDevice()`'s result is
-  used), so it is never reported as success.
-- Startup reconfigurations run with no delay, so one can finish while the D6 pass is still running
-  and its event can arrive *before* `READY_FOR_DEVICE_OPERATION`. Nothing is lost: a client that waits
-  for readiness and then queries sees the reconfigured data. The header's signal comment notes this.
-- Reuses the existing configuration signals rather than adding a new signal type: no new API
-  surface, and existing generic listeners receive it. Alternative considered: a dedicated
-  `device-reconfigured` signal, rejected as new public surface that duplicates the existing events'
-  payload. Only terminal events are sent; a `-started` event at scheduling time was left out because
-  the gate already reports in-progress state on demand.
+
+**Decision:** `FinishReconfiguration()` runs the completion callback while the device is still pending, then in one locked step moves the context from the pending map to a list of finishing reconfigurations, sends `device-configuration-completed` (success) or `device-configuration-failed` with session discovery type `B_CORE_DISCOVERY_TYPE_NONE` through `sendDeviceReconfigurationFinishedEvent()`, and leaves the list. Removal and shutdown wait for finishing reconfigurations as well as pending ones, so the event precedes `device-removed` and teardown. No event is sent once shutdown has begun (except one already decided, which shutdown waits for) or when the device has no stored record. A failed commit is reported as failure; because the stored record is kept (D2), the failed event is sent.
+
+For the whole of a device's removal, new reconfigurations of it are refused, kept, and requested again if the removal fails, unless a reconfiguration of the device is still running then. A request for a device with no stored record is refused. Removal and shutdown do not wait for a reconfiguration running on their own thread (a handler of an event it sends, such as `metadata-updated`); the task then withdraws without an event if the device is gone or shutdown has begun, and checks the same just before its commit. A removal made once shutdown has begun returns false without removing the device.
+
+**Alternative considered:** A dedicated `device-reconfigured` signal, rejected as new public surface that duplicates the configuration events. Failing a running reconfiguration when a removal asks it to stop, dropped: when that removal then failed, the reconfiguration was lost, and requesting it again needed hand-offs with gaps in both orders.
+
+**Rationale:** Reconfiguration was silent; clients holding a copy had no cue to re-read.
+
+**Trade-offs:** Removal can wait up to 60 s, and stop up to 120 s, for a running reconfiguration and its event, so a client handler that blocks on the thread doing either holds it that long. Startup reconfigurations can finish, and send their event, before `READY_FOR_DEVICE_OPERATION`.
+
+---
 
 ### D8: The pending state must not outlive the scheduled work
-Reads are now refused while a device is pending, so a pending entry that is never cleared makes the
-device permanently unreadable. Every exit path from `deviceServiceReconfigureDevice()` therefore
-clears it:
-- Scheduling failure: when `scheduleDelayTask()` reports failure (returns 0), the context is removed
-  from the pending map and the task's reference released. Previously the entry stayed forever. A
-  failed map insert likewise releases both references instead of leaking them. Limitation: a thread
-  that fails to start after `scheduleDelayTask()` returns a handle is not detected, so in that rare
-  case the device stays pending until it is removed or the service restarts.
-- Zero-delay race (pre-existing use-after-free): the task owns one reference and the pending map
-  another, and the scheduler held none, so a task that finished before `scheduleDelayTask()` returned
-  (e.g. device removed, required resources missing) freed the context before `ctx->taskHandle` was
-  written. The write was also unsynchronized with readers that take `ctx->mtx`. The scheduler now
-  holds its own reference, and holds `ctx->mtx` from before the device becomes pending until the
-  handle is stored. The base code's startup path also uses delay 0, so this change doesn't make the
-  race more reachable in production; it needs a task that fails at once, and the stray write is
-  silent without a memory sanitizer. The new unit tests hit it deterministically, which is how it
-  was found.
-- Removal right after scheduling (pre-existing): a removal that ran between the device becoming
-  pending and the handle being stored read handle 0, could not cancel the not-yet-run task, and fell
-  back to signalling and waiting for it. Because the scheduler now holds `ctx->mtx` across both steps,
-  the removal waits for the handle and cancels the task.
-- Cancellation acts only on a successful cancel (pre-existing): both cancel paths checked
-  `isDelayTaskWaiting()` and then called `cancelDelayTask()`, ignoring whether the cancel took effect.
-  A task that started in between lost its pending entry while still running, which reopened the gate
-  mid-reconfiguration, let a removal return before the task re-persisted the device, and let
-  shutdown stop waiting for it. `CancelReconfigurationTask()` now treats the cancel as successful only
-  if `cancelDelayTask()` returned the task's reference (which is then released, fixing a leak as well);
-  otherwise the task is told to terminate and, on removal, waited for.
-- Handle reuse: the delayed-task library frees a task's record once the task finishes or is
-  cancelled, and reuses handles. The handle in the context is therefore cleared under `ctx->mtx`
-  whenever the task stops owning it: by `FinishReconfiguration()` before un-pending the device, and by
-  `CancelReconfigurationTask()` after a successful cancel. `CancelReconfigurationTask()` cancels under
-  that same mutex, so neither a second canceller (e.g. a removal racing shutdown) nor a canceller
-  racing the task's completion can cancel with a freed or reused handle.
-- Removal checks identity: `deviceServiceRemoveReconfigureDeviceContext()` removes the entry only if
-  it is still the given context, so a finishing task can never un-pend a newer reconfiguration of the
-  same device.
-- No inserts once shutdown starts: the map insert refuses while shutting down. Shutdown sets its flag
-  before snapshotting the map for cancellation, so a startup pass racing shutdown cannot add a
-  reconfiguration that is neither cancelled nor signalled. A request for a device being removed is
-  deferred (requested again if the removal fails), including when the device momentarily has no record
-  because a reconfiguration is swapping it. A request for a device with no stored record is otherwise
-  refused before the insert, after reading the record once more in case it reappeared meanwhile (a swap
-  that finished), or backed out after the insert if the device was deleted meanwhile. A request without a
-  device UUID is refused outright. A duplicate or shutdown refusal is benign and logged at debug level; a
-  deferral or an unknown device is logged at info level. If a removal fails while a reconfiguration of
-  the device is still running (one it gave up waiting for after its 60-second wait, or one on whose
-  thread it was made), a request deferred during it is dropped with a warning rather than re-issued,
-  since it would only duplicate the running one (follow-up ticket 2).
-- Visibility: a `device.reconfiguration.pending` gauge (observability metrics, no labels) reports the
-  number of pending reconfigurations (scheduled or running), so a device stuck pending (e.g. the
-  thread-start limitation above) shows up in telemetry rather than only as refused reads.
-- Timed waits actually wait (pre-existing): `bartoncommon`'s `incrementalCondTimedWait()` computes a
-  `CLOCK_MONOTONIC` deadline and requires condition variables made with `initTimedWaitCond()`, but
-  both reconfiguration condition variables used the default `CLOCK_REALTIME`, so every timed wait
-  returned at once. Shutdown therefore never waited for a running reconfiguration, the removal
-  fallback busy-spun for up to 60 s, and a sleepy device's reconfiguration busy-spun a core for up to
-  30 min. Both now use `initTimedWaitCond()` (the shared one once, via `pthread_once`). Because the
-  waits now block, two latent flaws were fixed with it: the removal fallback checks under the control
-  lock that its context is still pending *before* each wait (otherwise a task finishing before the
-  wait began would stall the removal for the full timeout), and the shutdown wait uses an overall
-  deadline of 2 × 60 s instead of counting wake-ups (every completion broadcasts, so unrelated
-  completions would otherwise end it early). Shutdown can now take up to 120 s longer when a
-  reconfiguration is mid-flight, which is what the code always intended. Only sleepy-device waits
-  honor the terminate signal; a non-sleepy `configureDevice()` runs to its own timeout. A host whose
-  stop budget is shorter will kill the process during that wait. That is safe: until the final swap the
-  old record is intact on disk with `reconfigurationRequired` set (the task sets it first), so the next
-  start reconfigures the device again. The swap itself deletes
-  the device's file and re-saves the rebuilt device milliseconds later, with only in-memory work in
-  between; a kill, crash or power loss in that instant loses the device. That exposure is pre-existing
-  and independent of shutdown timing (making the swap atomic is a non-goal). The bound stays at 120 s,
-  since Barton cannot know each host's budget; a longer budget only lets the reconfiguration finish
-  instead of being retried.
+
+**Decision:** Every exit path from `deviceServiceReconfigureDevice()` clears the pending entry, and the related pre-existing defects are fixed:
+
+- Scheduling failure (`scheduleDelayTask()` returns 0) removes the context from the pending map and releases the task's reference; a refused insert releases both references.
+- Zero-delay use-after-free: the scheduler holds its own reference and holds `ctx->mtx` from before the device becomes pending until the task handle is stored, so a task that finishes first cannot free the context, and a removal waits for the handle and cancels the task.
+- `CancelReconfigurationTask()` counts a cancel only if `cancelDelayTask()` returned the task's reference (released, fixing a leak); otherwise the task is told to terminate and, on removal, waited for. The handle is cleared under `ctx->mtx` whenever the task stops owning it, so a freed or reused handle is never cancelled.
+- The pending entry is removed only if it is still the given context; the map refuses inserts once shutdown starts; `cancelPendingReconfigurationTasks()` snapshots contexts under the control lock and works on them after releasing it.
+- Timed waits actually wait: both reconfiguration condition variables are created with `initTimedWaitCond()` (the shared one once, via `pthread_once`), because `incrementalCondTimedWait()` computes a monotonic deadline and every wait on the default realtime clock returned at once. The removal wait checks that its context is still pending before each wait, and the shutdown wait uses an overall 120 s deadline.
+- A `device.reconfiguration.pending` gauge reports the number of pending reconfigurations.
+- `stopMainLoop()` quits until the event thread reports its loop returned (a quit issued before the loop started was lost, hanging stop); a stop on the event thread itself quits once and detaches it.
+
+**Alternative considered:** Leaving these defects to follow-up tickets. Rejected for the ones above: the change events, the completion event and the commit's checks rely on an accurate pending state and on removal and shutdown really waiting.
+
+**Rationale:** A device stuck pending would otherwise keep recording updates and block removals, and a cancel that did not take effect let a removal return while the task still re-saved the device.
+
+**Trade-offs:** Shutdown can take up to 120 s longer when a reconfiguration is running, as the code always intended. A thread that fails to start after `scheduleDelayTask()` returned a handle is not detected.
+
+## Data Storage
+
+No schema or file-format change. The device's storage file is rewritten in place by `storageSave()` instead of being deleted and re-created. In memory, `DeviceCacheEntry` for the device is replaced under the database mutex, with its `resourcesByUri` entries removed and re-added in the same critical section.
+
+## Data Structures
+
+`RecordedResourceUpdate` (D3) holds one recorded update: endpoint ID (`NULL` for a device-level resource), resource ID, value and the time it was made. `ReconfigureDeviceContext` gains `recordedUpdatesMtx` and `recordedUpdates`, created with the context in `deviceServiceReconfigureDevice()` and destroyed in `destroyReconfigureDeviceContext()`. `jsonDatabaseReplaceMergeFunc` (D2) is the merge callback type.
+
+## Interfaces
+
+### Public C API (`api/c/public/barton-core-client.h`)
+
+| Function or signal | Change |
+| --- | --- |
+| `b_core_client_get_devices`, `_get_devices_by_device_class`, `_get_devices_by_subsystem`, `_get_endpoints_by_profile` | Docblock: results are copies; connect to the change signals before calling if you keep them |
+| `b_core_client_get_device_by_id`, `_get_device_by_uri`, `_get_endpoint_by_id`, `_get_endpoint_by_uri`, `_get_resource_by_uri` | Docblock: the result is a copy |
+| `resource-updated` | Also sent when a reconfiguration adds or changes a resource's value |
+| `device-configuration-completed` / `-failed` | Also sent, with session discovery type `NONE`, when an existing device's reconfiguration finishes |
+| `b_core_client_start`, `b_core_client_stop`, `b_core_client_remove_device` | Docblocks describe the waits and the stop-during-start behavior (D6, D7) |
+
+### Status event (`api/c/public/events/barton-core-status-event.h`)
+
+`B_CORE_STATUS_CHANGED_REASON_READY_FOR_DEVICE_OPERATION` is documented: paired devices can be read and operated; some may still be reconfiguring, and each reports its configuration event when done.
+
+### Internal
+
+`jsonDatabaseReplaceDevice()` (D2) is new in `core/src/database/jsonDatabase.h`. `sendDeviceReconfigurationFinishedEvent()` is new in `core/src/event/deviceEventProducer.h`.
+
+## Implementation Detail
 
 ### Thread safety
-- `subsystemsReadyForDevices` and `deviceOperationsReady` are read and written under
-  `subsystemsAreReadyMutex`.
-- `pendingReconfiguration` is accessed under `reconfigurationControlMutex`; the public-layer gate
-  uses the existing `deviceServiceIsReconfigurationPending()` accessor, which takes that lock, so no
-  new locking is introduced in the client layer.
-- All gating runs on the caller's thread; no GLib main-loop or Matter-event-loop interaction.
-- D6 decides which devices need reconfiguration synchronously inside the subsystem-ready callback
-  (previously on the initializer thread pool). The subsystem manager invokes that callback without
-  holding its lock, and the in-tree drivers' `getDeviceClassVersion()` only returns a stored field,
-  so this cannot deadlock. The cost, before readiness is published, is the version checks for each
-  device (plus a metadata read when its versions match), and for each device that needs
-  reconfiguring a fresh copy of its record to re-check.
-- D8 holds `ctx->mtx` while publishing the context to the pending map (which takes
-  `reconfigurationControlMutex`) and across `scheduleDelayTask()`. The only lock order is therefore
-  `ctx->mtx` → `reconfigurationControlMutex` → leaf locks only (the gauge's and logging's),
-  `ctx->mtx` → the delayed-task lock, and `ctx->mtx` → the database lock (the check that the device has a
-  stored record, made after the insert and never under `reconfigurationControlMutex`). The
-  one place that used to nest the other way, `cancelPendingReconfigurationTasks()`, now snapshots the
-  pending contexts (taking references) under the control lock and inspects and cancels them after
-  releasing it. The task's first action is to take `ctx->mtx`, so it simply waits until the handle is
-  stored; `scheduleDelayTask()` never waits for the task. `CancelReconfigurationTask()` also calls
-  `cancelDelayTask()` under `ctx->mtx`, the same direction; `bartoncommon` runs the task's callback
-  with none of its own locks held, so there is no reverse edge.
-- The D7 event is sent while the task is on the finishing list, and shutdown's wait (bounded at 120 s,
-  D8) covers finishing reconfigurations as well as pending ones, so shutdown can't reach
-  `deviceEventProducerShutdown()` while the event is being sent. Only a task still running
-  after the 120 s bound can outlive the wait, which is the pre-existing limitation of that bound.
 
-### GObject / GIR implications
-- New `GError`-returning signatures are introspectable; GIR annotations (`@err`,
-  `(transfer ...)`) must be added so bindings generate `raises`/exception semantics.
-- No new signals or properties. `device-configuration-completed`/`-failed` gain a new emission
-  context, distinguishable by session discovery type `B_CORE_DISCOVERY_TYPE_NONE`.
+- `subsystemsReadyForDevices` and `deviceOperationsReady` are read and written under `subsystemsAreReadyMutex`.
+- `pendingReconfiguration` and `finishingReconfigurations` are accessed under `reconfigurationControlMutex`.
+- `RecordResourceUpdateDuringReconfiguration()` takes `reconfigurationControlMutex` only to look the context up and take a reference, then appends under `recordedUpdatesMtx`; it never holds both.
+- The merge callback runs under the database mutex and takes `recordedUpdatesMtx` inside it. Nothing takes the database mutex while holding `recordedUpdatesMtx`, so the order database → `recordedUpdatesMtx` has no reverse edge. The merge does not call back into the database.
+- The scheduler's lock order is `ctx->mtx` → `reconfigurationControlMutex` → leaf locks (gauge, logging), `ctx->mtx` → the delayed-task lock, and `ctx->mtx` → the database lock. `cancelPendingReconfigurationTasks()` no longer nests the other way.
+- Change events are sent after the commit, outside the database lock, on the reconfiguration's thread, before the completion event; removal and shutdown wait for that thread as for the reconfiguration.
+
+### GObject / GIR
+
+No new types, functions, signals or properties, and no signature changes. The GIR typelib only picks up the docblock text.
+
+## Migrations
+
+No data migration: records are rewritten in place. No breaking API change, so no major version bump. Rollback is a revert.
+
+Guidance for consumers (also in `docs/USING_BARTON_GUIDE.md`):
+
+- To keep a view of devices, connect to `resource-updated` and the configuration events before reading it.
+- Re-read a device on `device-configuration-completed`/`-failed` with session discovery type `NONE` if you keep a copy.
+- Readiness does not mean startup reconfigurations are done.
+- `b_core_client_stop()` can take up to 120 s longer when a reconfiguration is running; a host that ends the process sooner has it retried at the next start.
+
+## Testing Philosophy
+
+### Commit, replay and change events
+
+`core/test/src/deviceServiceReconfigurationTest.c` starts the real device service with drivers, subsystems and events faked via `--wrap`, keeps devices in the real JSON database in a temporary directory, and captures scheduled reconfigurations so each test decides when they run. A fake driver can give the rebuilt device's endpoint a label resource the stored endpoint lacks. Tests cover: a failed save keeping the stored record and reporting failure with a failed event; an update made during driver configuration to a resource only the new model has being replayed and reported with `resource-updated`; an update made while the reconfiguration is only scheduled not being replayed; metadata written during the reconfiguration surviving it; a record deleted just before the commit not being restored and no event being sent; a driver without `fetchInitialResourceValues` being reconfigured; and a reader thread polling the device while it is replaced 200 times never finding it missing.
+
+### Lifecycle
+
+The same suite covers the D6–D8 paths: devices flagged before readiness is published; readiness withheld or withdrawn once shutdown begins; completion un-pending before the event and the startup failure fallback; scheduling failure; cancellation that does or does not take effect; removal and shutdown blocking until a running reconfiguration finishes, with the completion event before `device-removed`; removals and stops made from a reconfiguration's own handlers; requests made during removals, finishing events and for unknown devices; repeated startup passes; the pending gauge; and the zero-delay use-after-free. Waits are bounded, so a regression fails rather than hangs.
+
+### Public API and events
+
+`api/c/test/barton-core-client-test.c` covers `sendDeviceReconfigurationFinishedEvent()` for both outcomes and the `NONE` session type.
+
+### Integration
+
+`testing/test/reconfiguration_test.py` commissions a matter.js device and calls the exported `deviceServiceReconfigureDevice()` through `ctypes`, because reconfiguration has no public trigger and the client cannot be restarted in-process. It checks that a device with a pending reconfiguration is still served by single-device, URI and list reads; that removing a device cancels a not-yet-started reconfiguration; and that during a real reconfiguration of the Matter device repeated single-device and list lookups never miss it and `device-configuration-completed` arrives.
+
+### Downstream verification
+
+The downstream client's integration tests were run against this design with the client unchanged: the original test passed in loops; a device-level metadata read forced into the replacement waited on the database lock and returned the value; and with the commit delayed past a cloud update, the update was replayed and reached the client through `resource-updated`, where the base code lost it.
+
+## Documentation Plan
+
+### `docs/USING_BARTON_GUIDE.md`
+
+**Audience:** Client developers
+
+Section "Service Readiness and Device Reconfiguration": what reconfiguration is; that reads during it return the old model and never miss the device; that writes during it are kept; the `resource-updated` events and the completion event; connecting to the signals before loading a view; what readiness does and does not mean; when no configuration event is sent; and the waits in stop and remove.
+
+### `api/c/public/barton-core-client.h` and `api/c/public/events/barton-core-status-event.h`
+
+**Audience:** Client developers
+
+The scoped docblocks listed under Interfaces.
+
+### OpenSpec
+
+**Audience:** Barton developers
+
+`openspec/specs/public-api/spec.md` gains "Reads and writes during device reconfiguration", "Reconfiguration completion notification" and "Reconfiguration change notification", and corrects "Resource operations". `openspec/specs/core-services/spec.md` gains "Reconfiguration pending state", "Atomic reconfiguration commit" and "Pending reconfiguration metric", and extends "DeviceService orchestrator lifecycle".
 
 ## Risks / Trade-offs
 
-### Risks of the lifecycle coordination this change keeps
-- [Synchronization isn't coordinated] → A startup pass's synchronization can still run while its
-  device is being removed, or while another reconfiguration of it is pending or running, as on the
-  base code. (The startup reconfiguration's fallback synchronization runs while still pending, so a
-  removal waits for it.) A
-  coordinated version was tried and dropped (see D6); follow-up ticket 8 covers it.
-- [A removal's terminate request can outlive a failed removal] → A removal asks a running
-  reconfiguration to terminate. Only a sleepy device's check-in wait honours that. If the removal then
-  fails, the request can still stop that reconfiguration (it then fails and isn't requested again),
-  unless a later check-in signal has replaced it first, since each signal overwrites the last (as
-  before this change; follow-up ticket 4).
-- [Not cycle-free] → Removal waits for running reconfigurations, and shutdown for reconfigurations
-  and the startup pass. Loops through those waits require a client handler to block on a thread that
-  is removing the device or stopping the client, which the guide tells clients not to do; a removal or
-  stop made from a handler on the reconfiguration's own thread doesn't wait for it.
-- [A removal or stop made underneath a driver call] → A client handler of an event a driver sends
-  during `configureDevice()` or the startup fallback's `synchronizeDevice()` runs on the
-  reconfiguration's thread, inside that driver call. A removal or stop made there goes ahead without
-  waiting for it (it can't finish first), and when the handler returns, the driver carries on against
-  a removed device or a stopped service. The base code does the same, after a removal first waits up to
-  60 s on itself; this change removes that self-wait, and keeps the reconfiguration from saving such a
-  device back. Follow-up tickets 2 (stop) and 8 (removal).
+### Clients that load before subscribing
 
-### Other risks
+**Risk:** A client that reads its view and only then connects to the change signals misses a commit that happens in between, and keeps the old model until it next reads the device. The downstream service that motivated this change does this at startup.
 
-- [Breaking API/ABI change] → Major version bump via a conventional commit with a `BREAKING CHANGE:`
-  footer and a `!` in the PR title (cocogitto generates the CHANGELOG entry and the `SOVERSION`
-  follows the major version); in-repo C consumers (reference app, event producer) are updated in the
-  same change. Out-of-repo C consumers must add the new `GError **` argument to six
-  functions. Python callers need no code changes; errors surface as `GLib.Error`.
-- [Readiness is published slightly later] → D6 moves `isReadyForDeviceOperation` (and with it
-  `isReadyForPairing` and discovery of rejectable drivers) to after the startup flagging pass. The
-  pass does one metadata read per device, which is negligible for typical installations.
-- [Check-then-act window] → The gate is evaluated before the backend call, so a reconfiguration that
-  begins between the check and the read is not caught. This is inherent to a non-locking gate and is
-  bounded to that instant; closing it fully would require holding a lock across the backend call or
-  making the database swap atomic (an explicit non-goal).
-- [Pending can last well beyond the database swap] → A device is "pending" from the moment
-  reconfiguration is scheduled until it finishes: this includes post-OTA scheduling delays (60s) and,
-  for sleepy Zigbee devices, waiting up to `RECONFIGURATION_TIMEOUT_SEC` (30 min) for a poll
-  check-in, and, if a startup reconfiguration fails, the synchronization that replaces it. For that
-  whole period the gated reads and `write_metadata` return
-  `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING`; list getters still include the device (D4,
-  except in the instant the swap replaces its record),
-  commands and resource writes still work (D5), and the D7 event tells clients when to retry.
-- [Event handlers that use the gated getters] → A signal handler that looks a device up through a
-  gated getter to enrich an event will now get an error for a pending device, or before readiness, and
-  may drop the event. Such handlers should use what the event carries (a `BCoreResource` includes its
-  device UUID, endpoint ID and URI) or retry the lookup after the configuration event, as the guide
-  explains. The private `deviceServiceGet*` functions are deprecated and are not a supported way around
-  the gate; Barton's own event producer uses them only because it is part of the service.
-- [Signal handlers running under the database lock] → The database sends `device-database-failure`
-  while it holds its own lock (during initialization, reload and restore). That predates this change:
-  a handler that calls back into Barton to read the database hangs, because the lock isn't recursive.
-  This change keeps the database lookup it adds out of `reconfigurationControlMutex`, so it adds no
-  deadlock between threads. It does make the deprecated private `deviceServiceReconfigureDevice()` read
-  the database, so calling it from such a handler now hangs too. That isn't supported (the private
-  headers are deprecated). Sending the signal after the database releases its lock would fix both, and
-  is left to a separate change.
-- [Callers that pass `NULL` for `err`] → They still get `NULL`/`FALSE`, now also for "busy", which
-  they cannot tell apart from "not found". No in-tree or known caller deletes data after a failed
-  single-device lookup, but callers should pass an error to react properly.
-- [Existing configuration-event listeners see a new emission context] → Listeners that assumed
-  these events only occur during discovery will now also see them after reconfiguration. The session
-  discovery type (`B_CORE_DISCOVERY_TYPE_NONE`) lets them tell the two apart. In-tree and known
-  consumers either forward all events generically or only listen while a discovery is active.
-  Out-of-repo bridges that collapse the session type to a boolean lose that distinction and should
-  forward it.
-- [Terminated reconfigurations report as failed] → Removing a device mid-reconfiguration, or a
-  driver cancelling it (e.g. a sleepy Zigbee device without a poll-control endpoint), makes the
-  configure step return false (and shutdown beginning, or the device's record going, stops the task
-  just before it would replace that record), so clients see `device-configuration-failed`. That is accurate (the
-  reconfiguration did not complete); for a removal it is followed by `device-removed`, unless the
-  reconfiguration outlasts the removal's 60 s wait or the removal is made from that event's own handler.
-- [Determinism of the integration test] → `deviceServiceReconfigureDevice()` sets the
-  pending-reconfiguration flag synchronously (before scheduling the deferred work), so a query
-  issued immediately after it returns deterministically observes
-  `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING`, with no timing race.
-- [Integration test cannot restart the client or drive the startup path] → The Matter SDK is a
-  one-shot C++ singleton (`Matter::Stop()` never reverses `chip::Platform::MemoryInit()` /
-  `InitChipStack()`), so the client cannot be stopped and restarted in-process to re-run the startup
-  reconfiguration path, and the harness already isolates each test in its own process for this
-  reason. There is also no public API to trigger reconfiguration, and seeding a Matter device into
-  storage fails because the subsystem drops a device with no fabric. The integration test therefore
-  commissions a real matter.js device and calls the library's exported
-  `deviceServiceReconfigureDevice()` directly (via `ctypes`) with a long delay: this marks the
-  device pending synchronously (what the gate checks) while the actual reconfiguration work is
-  deferred and cancelled at teardown, so the (Matter-driver-specific) reconfiguration round-trip
-  never runs. This keeps the test local, deterministic, and free of new product API surface. The
-  cost is that the test depends on that private symbol staying exported. The in-tree Matter and
-  Zigbee drivers call it after a firmware upgrade, so it stays exported anyway. The test uses it only
-  to drive Barton's own state; it is not an interface clients should use.
-- [Startup ordering, completion and the D8 paths need a unit-test harness] → The pending map only
-  exists after `deviceServiceStart()`, which brings up the event system, drivers and subsystems
-  (including Matter), and `--wrap` cannot intercept calls within `deviceService.c`. Every collaborator
-  those paths use lives in another file, though, so `deviceServiceReconfigurationTest.c` wraps them: it
-  starts the real service with drivers, subsystems and events faked, keeps devices in the real JSON
-  database in a temporary directory, captures the subsystem-ready callback, and captures scheduled
-  reconfiguration tasks instead of running them, so each test decides when they run or whether a cancel
-  succeeds. It covers the D6 ordering (flagged before readiness is published; readiness withheld if
-  shutdown begins mid-pass; repeated passes), D7 (un-pend before the event; startup failure fallback) and
-  D8 (scheduling failure, shutdown insert refusal, cancel success, removal and shutdown blocking until a
-  running task finishes). No production code was restructured for it, but it exposed one pre-existing
-  bug: `stopMainLoop()` called `g_main_loop_quit()` directly, and a quit issued before the event thread
-  entered `g_main_loop_run()` was lost, leaving `pthread_join()` waiting forever when the service was
-  stopped right after starting. It now quits repeatedly until the event thread reports that its loop
-  returned, which also works when the application iterates the default context itself (a quit sent as
-  a source on that context could be dispatched by the application's loop first). A stop made on the
-  event thread itself (from a callback that loop dispatched) quits once and detaches the thread
-  instead, since that loop can't return until the stop does; each start's loop has its own "exited"
-  flag so a detached thread can't mark a later loop as exited. The run is published before the thread
-  is created, and the thread records which run it executes before it can dispatch anything, so a stop
-  from a callback dispatched before `startMainLoop()` returns is still recognized. Stopping after the
-  event thread failed to start finds no loop and returns at once.
-  What it cannot show: a real driver's reconfiguration completing (the integration harness can't restart
-  Barton in-process, and running one to completion crashes in the Matter SBMD driver for reasons
-  unrelated to this change), and the condition-variable clock fix, whose only observable effect is that
-  waits block instead of spinning; the timing assertions pass either way.
+**Mitigation:** The list getters' docblocks and the guide tell clients to connect first. Nothing on Barton's side can reach a client that is not listening; delaying readiness (D1) would help such clients only if they wait for readiness.
 
-## Migration Plan
+### The old model is visible until the commit
 
-1. Land the new error enum and gating with updated signatures.
-2. GIR/pygobject stubs regenerate on the install target; the reference app and event producer are
-   updated in this change.
-3. Commit with a `BREAKING CHANGE:` footer (and `!` in the PR title) so the release tooling performs
-   the major version bump.
-4. Rollback: revert the change; no persisted data/schema changes are involved.
+**Risk:** Reads during a long reconfiguration (an unreachable Matter device, a sleepy Zigbee device waiting up to 30 minutes for a check-in) return the old model for that long.
 
-Guidance for consumers:
-- Pass a `GError **` to the six changed functions and handle `B_CORE_SERVICE_STATE_ERROR_NOT_READY` /
-  `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING` as "retry later", not "not found". Passing `NULL`
-  compiles and runs but hides the reason.
-- Signal handlers that look up a device or endpoint with a gated function (for example to enrich a
-  `resource-updated` event) get the same errors as any other caller. They should use what the event
-  carries, or retry after the device's configuration event, rather than the deprecated private
-  `deviceServiceGet*` functions.
-- Re-query a device on `device-configuration-completed`/`-failed` with session discovery type `NONE`.
-- `b_core_client_stop()` can take up to 120 s longer when a reconfiguration is running, because it
-  lets it finish; a host that kills the process sooner causes it to be retried at the next start (D8).
-- Bridges that forward these events or errors to other processes should forward the device UUID and
-  the full session discovery type, and map the new errors to a retryable status rather than
-  "not found".
+**Mitigation:** Inherent (D1). The change events and the completion event correct clients when the commit happens.
 
-## Open Questions
+### Replay covers only `updateResource()`
 
-- None. Whether list getters should omit reconfiguring devices was resolved in favour of inclusion
-  (D4; a list can still miss a device in the instant the swap replaces its record), paired with the completion event (D7). Whether to gate list getters, resource writes and
-  commands at all was resolved against it (D4, D5): each would harm clients that ignore the new
-  errors more than it protects anyone. Whether every `NULL`/`FALSE` from a gated function should set
-  `err` (new "not found"/"write failed" codes) was resolved against it (D3): the existing
-  not-found/failure behavior is kept.
+**Risk:** A driver that changes a device during a reconfiguration through another path (endpoint updates, direct resource saves, metadata on an endpoint only the new model has) loses that change.
+
+**Mitigation:** Driver reports and client resource writes go through `updateResource()`. Other paths are a follow-up.
+
+### Reconfiguration can reset live values
+
+**Risk:** A driver that cannot read the device while rebuilding it uses defaults, which replace live values (for example a faulted state) until the device reports again. This predates the change; it is now visible as `resource-updated`.
+
+**Mitigation:** Out of scope; tracked as a follow-up.
+
+### Event bursts
+
+**Risk:** Rebuilding a large device sends one `resource-updated` per changed resource.
+
+**Mitigation:** Only resources that emit events and whose value actually changed are reported; reconfigurations are infrequent.
+
+### Longer database lock hold
+
+**Risk:** The commit holds the database mutex across the merge, a clone and a file write.
+
+**Mitigation:** An add already saves under the same lock; the extra work is in memory and proportional to one device.
+
+### Synchronization is not coordinated
+
+**Risk:** A startup pass's synchronization can still run while its device is being removed, or while another reconfiguration of it is pending or running, as on the base code.
+
+**Mitigation:** The startup failure fallback runs while still pending, so a removal waits for it. A coordinated version was tried and dropped (D6); a per-device lifecycle record is the follow-up.
+
+### A removal or stop made underneath a driver call
+
+**Risk:** A client handler of an event a driver sends during `configureDevice()` or the fallback's `synchronizeDevice()` runs on the reconfiguration's thread. A removal or stop made there goes ahead without waiting (it cannot), and the driver carries on against a removed device or stopped service when the handler returns, as on the base code.
+
+**Mitigation:** The task re-checks before its commit and the replace refuses a missing record, so the device is not saved back. The guide tells clients not to block in such handlers.
+
+### A removal's terminate request can outlive a failed removal
+
+**Risk:** Only a sleepy device's check-in wait honours the terminate request; if the removal then fails, the request can still stop that reconfiguration, which is not requested again, unless a later check-in signal replaced it first (as on the base code).
+
+**Mitigation:** Documented on `b_core_client_remove_device()`; follow-up.
+
+### Integration test depends on a private symbol
+
+**Risk:** `testing/test/reconfiguration_test.py` calls the exported `deviceServiceReconfigureDevice()` through `ctypes`, which is not a supported client interface.
+
+**Mitigation:** The in-tree Matter and Zigbee drivers call it after firmware upgrades, so it stays exported; the test uses it only to drive Barton's own state.

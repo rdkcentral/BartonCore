@@ -112,6 +112,31 @@ bool jsonDatabaseSetSystemProperty(const char *key, const char *value);
 bool jsonDatabaseAddDevice(icDevice *device);
 
 /**
+ * Called by jsonDatabaseReplaceDevice() with the database lock held, to merge data from the record currently stored
+ * (liveDevice) into its replacement (newDevice) before the replacement is saved. It must not call back into the
+ * database. Return false to abandon the replacement and keep the stored record.
+ */
+typedef bool (*jsonDatabaseReplaceMergeFunc)(const icDevice *liveDevice, icDevice *newDevice, void *context);
+
+/**
+ * Atomically replace a device's stored record with a new one. Readers see either the old record or the new one,
+ * never neither. The new record is saved over the old one; if saving fails, the old record is kept.
+ *
+ * @param device the fully populated replacement, with URIs set. Caller still owns it. If merge is not NULL it is
+ * modified by the merge, so on return it matches what was stored.
+ * @param merge optional callback that merges live data into the replacement (see jsonDatabaseReplaceMergeFunc)
+ * @param mergeContext passed to merge
+ * @param previous optional; on success, receives a copy of the record that was replaced (caller destroys it)
+ *
+ * @return true on success; false if the device is not stored, the merge declined, or the replacement could not be
+ * saved. On false the stored record is unchanged.
+ */
+bool jsonDatabaseReplaceDevice(icDevice *device,
+                               jsonDatabaseReplaceMergeFunc merge,
+                               void *mergeContext,
+                               icDevice **previous);
+
+/**
  * Add a new endpoint to the jsonDatabase.
  *
  * @param endpoint the fully populated icDeviceEndpoint structure to insert into the jsonDatabase. Caller

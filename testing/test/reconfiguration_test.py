@@ -22,23 +22,28 @@
 # ------------------------------ tabstop = 4 ----------------------------------
 
 #
-# Verifies public query APIs gate a device that is being reconfigured instead of serving stale data.
+# Verifies that a device being reconfigured stays readable through the public API, and that clients are told when its
+# reconfiguration finishes.
 #
 # Reconfiguration has no public trigger, and the startup path can't be re-run in-process (the Matter
-# SDK can't be re-initialized), so the test calls the library's exported
-# deviceServiceReconfigureDevice() directly: it marks the device pending synchronously, which is all
-# the gate checks, while the deferred work never runs and is cancelled at teardown or on device removal.
+# SDK can't be re-initialized), so the tests call the library's exported deviceServiceReconfigureDevice()
+# directly: with a long delay it marks the device pending while the deferred work never runs (it is
+# cancelled at teardown or on device removal); with no delay it runs the reconfiguration.
 #
 
 import ctypes
 import time
+from queue import Empty, Queue
 
 import pytest
-from gi.repository import BCore, GLib
+from gi.repository import BCore
 from testing.utils.barton_utils import commission_device, resource_uri
 
 # Far beyond the test's lifetime, so the scheduled reconfiguration never actually runs.
 DEFERRED_RECONFIGURATION_DELAY_SECS = 3600
+
+# Generous bound for a real reconfiguration of a reachable Matter device.
+RECONFIGURATION_TIMEOUT_SECS = 60
 
 # Below the 60 s the removal path waits when it cannot cancel and must wait for the task instead, with
 # room for the Matter driver's own removal work (up to two 15 s device operations) on a slow host.
@@ -59,8 +64,7 @@ def _barton_library():
     raise RuntimeError("libBartonCore is not loaded")
 
 
-def _begin_reconfiguration(uuid):
-    """Mark a device as pending reconfiguration without letting the deferred work run."""
+def _request_reconfiguration(uuid, delay_secs):
     lib = _barton_library()
     # Hand-written binding: keep in sync with the declaration in api/c/public/private/deviceServicePrivate.h.
     # deviceServiceReconfigureDevice(deviceUuid, delaySeconds, completedCallback, allowAsap)
@@ -71,9 +75,12 @@ def _begin_reconfiguration(uuid):
         ctypes.c_bool,
     ]
     lib.deviceServiceReconfigureDevice.restype = None
-    lib.deviceServiceReconfigureDevice(
-        uuid.encode(), DEFERRED_RECONFIGURATION_DELAY_SECS, None, False
-    )
+    lib.deviceServiceReconfigureDevice(uuid.encode(), delay_secs, None, False)
+
+
+def _begin_reconfiguration(uuid):
+    """Mark a device as pending reconfiguration without letting the deferred work run."""
+    _request_reconfiguration(uuid, DEFERRED_RECONFIGURATION_DELAY_SECS)
 
 
 def _is_reconfiguration_pending(uuid):
@@ -85,10 +92,10 @@ def _is_reconfiguration_pending(uuid):
     return lib.deviceServiceIsReconfigurationPending(uuid.encode())
 
 
-def test_query_during_reconfiguration_returns_error(
+def test_queries_during_reconfiguration_return_the_device(
     default_environment, matter_temperature_sensor
 ):
-    """Public query APIs must gate a device that is being reconfigured, not return stale data."""
+    """A device whose reconfiguration is pending is still served by single-device and list queries."""
     client = default_environment.get_client()
 
     device = commission_device(
@@ -96,26 +103,12 @@ def test_query_during_reconfiguration_returns_error(
     )
     uuid = device.props.uuid
 
-    # Before reconfiguration the device is served normally.
-    assert client.get_device_by_id(uuid) is not None
-
     _begin_reconfiguration(uuid)
+    assert _is_reconfiguration_pending(uuid)
 
-    # A single-device lookup must now fail rather than return stale data.
-    with pytest.raises(GLib.Error) as excinfo:
-        client.get_device_by_id(uuid)
-    assert excinfo.value.matches(
-        BCore.Client.error_quark(), BCore.ServiceStateError.DEVICE_RECONFIGURING
-    )
+    assert client.get_device_by_id(uuid) is not None
+    assert client.get_device_by_uri(f"/{uuid}") is not None
 
-    # URI-based calls resolve the owning device from the URI and are gated the same way.
-    with pytest.raises(GLib.Error) as excinfo:
-        client.read_resource(resource_uri(device, "temperature", endpoint_id="1"))
-    assert excinfo.value.matches(
-        BCore.Client.error_quark(), BCore.ServiceStateError.DEVICE_RECONFIGURING
-    )
-
-    # List getters still include the device: it exists, it is only busy.
     all_uuids = [d.props.uuid for d in client.get_devices()]
     assert uuid in all_uuids
 
@@ -123,6 +116,59 @@ def test_query_during_reconfiguration_returns_error(
         d.props.uuid for d in client.get_devices_by_device_class("environmentalSensor")
     ]
     assert uuid in class_uuids
+
+
+def test_device_stays_readable_while_reconfiguring(
+    default_environment, matter_temperature_sensor
+):
+    """While a device is reconfigured, lookups never miss it, and device-configuration-completed reports the end."""
+    client = default_environment.get_client()
+
+    device = commission_device(
+        default_environment, matter_temperature_sensor, "environmentalSensor"
+    )
+    uuid = device.props.uuid
+
+    finished = Queue()
+
+    def _on_finished(_client, event, succeeded):
+        if event.props.uuid == uuid:
+            finished.put(succeeded)
+
+    completed_handler = client.connect(
+        BCore.CLIENT_SIGNAL_NAME_DEVICE_CONFIGURATION_COMPLETED,
+        lambda c, e: _on_finished(c, e, True),
+    )
+    failed_handler = client.connect(
+        BCore.CLIENT_SIGNAL_NAME_DEVICE_CONFIGURATION_FAILED,
+        lambda c, e: _on_finished(c, e, False),
+    )
+
+    try:
+        _request_reconfiguration(uuid, 0)
+
+        lookups = 0
+        deadline = time.monotonic() + RECONFIGURATION_TIMEOUT_SECS
+        succeeded = None
+
+        while succeeded is None:
+            assert time.monotonic() < deadline, "reconfiguration did not finish"
+            assert client.get_device_by_id(uuid) is not None
+            assert uuid in [d.props.uuid for d in client.get_devices()]
+            lookups += 1
+
+            try:
+                succeeded = finished.get_nowait()
+            except Empty:
+                pass
+
+        assert succeeded
+        assert lookups > 0
+        assert not _is_reconfiguration_pending(uuid)
+        assert client.get_device_by_id(uuid) is not None
+    finally:
+        client.disconnect(completed_handler)
+        client.disconnect(failed_handler)
 
 
 def test_remove_device_cancels_pending_reconfiguration(
@@ -144,5 +190,4 @@ def test_remove_device_cancels_pending_reconfiguration(
     assert time.monotonic() - start < REMOVAL_CANCEL_BOUND_SECS
 
     assert not _is_reconfiguration_pending(uuid)
-    # Gone, not busy: the lookup reports "not found" without a reconfiguring error.
     assert client.get_device_by_id(uuid) is None

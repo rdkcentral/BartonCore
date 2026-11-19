@@ -43,6 +43,8 @@ typedef enum
 {
     B_CORE_STATUS_CHANGED_REASON_INVALID = 0,
     B_CORE_STATUS_CHANGED_REASON_READY_FOR_PAIRING,
+    // Paired devices can be read and operated. Some may still be reconfiguring; each reports
+    // device-configuration-completed or device-configuration-failed when done.
     B_CORE_STATUS_CHANGED_REASON_READY_FOR_DEVICE_OPERATION,
     B_CORE_STATUS_CHANGED_REASON_SUBSYSTEM_STATUS
 } BCoreStatusChangedReason;

@@ -193,7 +193,7 @@ bool deviceServiceIsReadyForPairing(void);
 /**
  * device service is ready for devices operations or not
  * Becomes true only after every device needing startup reconfiguration is flagged as pending, and false once shutdown
- * begins; the public client's NOT_READY gate relies on this.
+ * begins.
  * @return true if device service is ready for device operation
  */
 bool deviceServiceIsReadyForDeviceOperation(void);

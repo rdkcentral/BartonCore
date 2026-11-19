@@ -64,7 +64,6 @@
 #include "events/barton-core-zigbee-remote-cli-command-response-received-event.h"
 #include "icLog/logging.h"
 #include <device-driver/device-driver.h>
-#include <device/icDevice.h>
 #include <device/icDeviceEndpoint.h>
 #include <device/icDeviceResource.h>
 #include <deviceService.h>
@@ -562,40 +561,58 @@ void sendDeviceDiscoveryCompletedEvent(icDevice *device, bool forRecovery)
 
 void sendDeviceAddedEvent(const char *uuid)
 {
-    g_return_if_fail(uuid != NULL);
-
-    // Internal lookup: service-originated events must not be subject to the public API's readiness gate.
-    scoped_icDevice *device = deviceServiceGetDevice(uuid);
+    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(service, uuid);
 
     if (device)
     {
-        guint deviceClassVersion = device->deviceClassVersion;
+        g_autofree gchar *uri = NULL;
+        g_autofree gchar *deviceClass = NULL;
+        guint deviceClassVersion = 0;
+
+        g_object_get(device,
+                     B_CORE_DEVICE_PROPERTY_NAMES[B_CORE_DEVICE_PROP_URI],
+                     &uri,
+                     B_CORE_DEVICE_PROPERTY_NAMES[B_CORE_DEVICE_PROP_DEVICE_CLASS],
+                     &deviceClass,
+                     B_CORE_DEVICE_PROPERTY_NAMES[B_CORE_DEVICE_PROP_DEVICE_CLASS_VERSION],
+                     &deviceClassVersion,
+                     NULL);
 
         g_autoptr(BCoreDeviceAddedEvent) event = b_core_device_added_event_new();
-        g_object_set(event,
-                     B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_ADDED_EVENT_PROP_UUID],
-                     uuid,
-                     B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_ADDED_EVENT_PROP_URI],
-                     device->uri,
-                     B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_ADDED_EVENT_PROP_DEVICE_CLASS],
-                     device->deviceClass,
-                     B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_ADDED_EVENT_PROP_DEVICE_CLASS_VERSION],
-                     deviceClassVersion,
-                     NULL);
+        g_object_set(
+            event,
+            B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_ADDED_EVENT_PROP_UUID],
+            uuid,
+            B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_ADDED_EVENT_PROP_URI],
+            uri,
+            B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_ADDED_EVENT_PROP_DEVICE_CLASS],
+            deviceClass,
+            B_CORE_DEVICE_ADDED_EVENT_PROPERTY_NAMES
+                [B_CORE_DEVICE_ADDED_EVENT_PROP_DEVICE_CLASS_VERSION],
+            deviceClassVersion,
+            NULL);
         g_signal_emit(service, signals[SIGNAL_DEVICE_ADDED], 0, event);
     }
 }
 
 void sendDeviceRecoveredEvent(const char *uuid)
 {
-    g_return_if_fail(uuid != NULL);
-
-    // Internal lookup: service-originated events must not be subject to the public API's readiness gate.
-    scoped_icDevice *device = deviceServiceGetDevice(uuid);
+    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(service, uuid);
 
     if (device)
     {
-        guint deviceClassVersion = device->deviceClassVersion;
+        g_autofree gchar *uri = NULL;
+        g_autofree gchar *deviceClass = NULL;
+        guint deviceClassVersion = 0;
+
+        g_object_get(device,
+                     B_CORE_DEVICE_PROPERTY_NAMES[B_CORE_DEVICE_PROP_URI],
+                     &uri,
+                     B_CORE_DEVICE_PROPERTY_NAMES[B_CORE_DEVICE_PROP_DEVICE_CLASS],
+                     &deviceClass,
+                     B_CORE_DEVICE_PROPERTY_NAMES[B_CORE_DEVICE_PROP_DEVICE_CLASS_VERSION],
+                     &deviceClassVersion,
+                     NULL);
 
         g_autoptr(BCoreDeviceRecoveredEvent) event = b_core_device_recovered_event_new();
         g_object_set(
@@ -603,10 +620,12 @@ void sendDeviceRecoveredEvent(const char *uuid)
             B_CORE_DEVICE_RECOVERED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_RECOVERED_EVENT_PROP_UUID],
             uuid,
             B_CORE_DEVICE_RECOVERED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_RECOVERED_EVENT_PROP_URI],
-            device->uri,
-            B_CORE_DEVICE_RECOVERED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_RECOVERED_EVENT_PROP_DEVICE_CLASS],
-            device->deviceClass,
-            B_CORE_DEVICE_RECOVERED_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_RECOVERED_EVENT_PROP_DEVICE_CLASS_VERSION],
+            uri,
+            B_CORE_DEVICE_RECOVERED_EVENT_PROPERTY_NAMES
+                [B_CORE_DEVICE_RECOVERED_EVENT_PROP_DEVICE_CLASS],
+            deviceClass,
+            B_CORE_DEVICE_RECOVERED_EVENT_PROPERTY_NAMES
+                [B_CORE_DEVICE_RECOVERED_EVENT_PROP_DEVICE_CLASS_VERSION],
             deviceClassVersion,
             NULL);
         g_signal_emit(service, signals[SIGNAL_DEVICE_RECOVERED], 0, event);

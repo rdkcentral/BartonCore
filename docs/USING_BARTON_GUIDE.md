@@ -42,75 +42,19 @@ Barton's API is based upon GObject (the GLib Object System) in native C as the p
 
 ### Service Readiness and Device Reconfiguration
 
-Barton occasionally rebuilds an existing device in the background (for example after a firmware
-upgrade or a driver update), which replaces its stored data. To avoid handing out data that is about
-to change, the single-device read functions (`b_core_client_get_device_by_id`, `_get_device_by_uri`,
-`_get_endpoint_by_id`, `_get_endpoint_by_uri`, `_get_resource_by_uri`, `_read_resource`,
-`_read_metadata`) and `b_core_client_write_metadata` can fail with a `GError` in the
-`B_CORE_CLIENT_ERROR` domain:
+Barton occasionally rebuilds an existing device in the background (for example after a firmware upgrade or a driver update), replacing its stored endpoints and resources with a new model. This is called reconfiguration.
 
-- `B_CORE_SERVICE_STATE_ERROR_NOT_READY`: the service is not ready for device operation yet (or is
-  shutting down). Readiness is announced by the `status-changed` event with reason
-  `READY_FOR_DEVICE_OPERATION`, which may already have been sent before you connected to it. So
-  connect to `B_CORE_CLIENT_SIGNAL_NAME_STATUS_CHANGED`, then check the `ready-for-operation` property of
-  `b_core_client_get_status()`, and retry once either says the service is ready. Stopping the client
-  waits for the handlers of the status-changed event that reports readiness (unless the stop is made
-  from one of them), so don't block in such a handler on a thread that is stopping the client.
-- `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING`: the device is being reconfigured. Retry after
-  `B_CORE_CLIENT_SIGNAL_NAME_DEVICE_CONFIGURATION_COMPLETED` or `_FAILED` arrives for that device with
-  session discovery type `B_CORE_DISCOVERY_TYPE_NONE`. Those events are sent whenever a reconfiguration
-  finishes, so they are also the cue to re-read a device you have cached. Connect to these signals
-  before querying, so a reconfiguration that finishes in between is not missed. If the device is
-  removed while it is being reconfigured, its configuration event arrives before `device-removed`,
-  unless the reconfiguration takes longer than the removal's 60-second wait, you remove the device
-  from that event's own handler, or the reconfiguration hadn't started rebuilding the device (then no
-  event is sent; see below). Removing the device or stopping the client waits for these
-  events' handlers to return, so don't block in a handler on a thread that is doing either. No
-  event is sent if the reconfiguration could not be scheduled, the device was removed before its
-  reconfiguration started (including when you remove it from a `metadata-updated` handler as its
-  reconfiguration begins), the device's record is gone when it finishes (for example because saving
-  the rebuilt device failed), or the service is shutting down (though one already on its way when you
-  stop the client can still arrive), so also retry with a bounded backoff
-  rather than waiting only for the event.
+While a device is being reconfigured, reads return the device as it was before the reconfiguration; they never fail or miss the device because of it, including list functions such as `b_core_client_get_devices`. The new model replaces the old one in a single step, and metadata and resource values written while the reconfiguration runs are kept.
 
-Treat both as "try again later", not "not found", and pass a `GError **` rather than `NULL` so you can
-tell them apart. As with any GLib function, the `GError *` you pass must be `NULL` (a cleared error);
-`b_core_client_read_resource` and `b_core_client_read_metadata` now check this and return `NULL` if it is
-not. List functions (such as `b_core_client_get_devices`), `b_core_client_write_resource` and
-`b_core_client_execute_resource` are never refused; lists include devices that are being reconfigured,
-except for the brief moment in which a reconfiguration replaces the device's stored record. So don't
-treat a device missing from one list as removed: rely on `device-removed` for that.
+When a reconfiguration finishes, Barton reports what changed with `B_CORE_CLIENT_SIGNAL_NAME_RESOURCE_UPDATED` for each resource whose value is new or changed on the device and its existing endpoints (no `device-added`, `device-removed`, `endpoint-added` or `endpoint-removed` is sent). It then sends `B_CORE_CLIENT_SIGNAL_NAME_DEVICE_CONFIGURATION_COMPLETED` or `_FAILED` for the device with session discovery type `B_CORE_DISCOVERY_TYPE_NONE`. If you keep a copy of a device, re-read it when that event arrives: it is the only signal for anything else the reconfiguration changed, such as an endpoint it added.
 
-How long a device stays in reconfiguration depends on why it is being rebuilt. After a firmware
-upgrade the drivers wait about 60 seconds for the device to restart before reconfiguring it. A
-battery-powered ("sleepy") Zigbee device is only reconfigured when it next checks in, which can take
-up to 30 minutes. If a reconfiguration made at startup fails, the device stays in this state until it
-has been synchronized instead. If a reconfiguration cannot start at all, the device stays in this state
-until it is removed or Barton restarts. Size your retries accordingly.
+If you keep a view of the devices (for example, built at startup from `b_core_client_get_devices` or `b_core_client_get_endpoints_by_profile`), connect to `resource-updated` and the configuration events before reading it. The objects the read functions return are copies that are not updated afterwards, so a change made between your read and your connecting to the signals would otherwise be missed until you read the device again.
 
-Signal handlers are callers like any other: a handler that looks a device or endpoint up with one of
-the functions above (for example to add details to a `resource-updated` event) gets the same errors.
-Use what the event already carries where you can (a `BCoreResource` includes its device UUID,
-endpoint ID and URI), and otherwise retry the lookup after the configuration event for that device.
+Readiness for device operations is announced by the `status-changed` event with reason `READY_FOR_DEVICE_OPERATION`, which may already have been sent before you connected to it; check the `ready-for-operation` property of `b_core_client_get_status()` as well. At startup, devices that need reconfiguring are already marked as reconfiguring when readiness is announced, but readiness does not mean their reconfigurations are done: each reports its own configuration event when it finishes. How long that takes depends on the reason: after a firmware upgrade the drivers wait about 60 seconds for the device to restart, and a battery-powered ("sleepy") Zigbee device is only reconfigured when it next checks in, which can take up to 30 minutes. Stopping the client waits for the handlers of the status-changed event that reports readiness (unless the stop is made from one of them), so don't block in such a handler on a thread that is stopping the client.
 
-Configuration events for the same device can overlap if it is reconfigured again while the previous
-reconfiguration's event is still being delivered. An older event can then arrive after a newer one, or
-not at all, so treat each event as a cue to re-read the device (with a bounded retry), not as its
-current state. In that case
-a handler that removes the device can also wait up to 60 seconds for the other event's handlers.
+No configuration event is sent if the reconfiguration could not be scheduled, the device was removed before its reconfiguration started, the device's record is gone when it finishes, or the service is shutting down (though one already on its way when you stop the client can still arrive). If the device is removed while it is being reconfigured, its configuration event arrives before `device-removed`, unless the reconfiguration takes longer than the removal's 60-second wait or you remove the device from that event's own handler. Configuration events for the same device can overlap if it is reconfigured again while the previous event is still being delivered, so treat each one as a cue to re-read the device, not as its current state. Removing the device or stopping the client waits for these events' handlers to return, so don't block in a handler on a thread that is doing either.
 
-`b_core_client_stop` asks a reconfiguration that is still running to stop (it fails unless it has
-already replaced the device's record) and waits for it, and likewise waits for a startup pass that is
-still deciding which devices to reconfigure. Each wait lasts up to 120 seconds, so stopping can take
-up to 240 seconds longer than usual. If your host ends the process sooner, the interrupted
-reconfiguration is retried the next time Barton starts. Once stopping has begun,
-`b_core_client_remove_device` does nothing and returns `FALSE`. Calling `b_core_client_stop` again
-after it has returned does nothing; don't make overlapping calls, or call it from another thread while
-`b_core_client_start` is still running. Readiness can be reported from within `b_core_client_start`
-itself; if a status-changed handler running then stops the client, `b_core_client_start` returns
-`FALSE`.
+`b_core_client_stop` asks a reconfiguration that is still running to stop (it fails unless it has already replaced the device's record) and waits for it, and likewise waits for a startup pass that is still deciding which devices to reconfigure. Each wait lasts up to 120 seconds, so stopping can take up to 240 seconds longer than usual. If your host ends the process sooner, the interrupted reconfiguration is retried the next time Barton starts. Once stopping has begun, `b_core_client_remove_device` does nothing and returns `FALSE`. Calling `b_core_client_stop` again after it has returned does nothing; don't make overlapping calls, or call it from another thread while `b_core_client_start` is still running. Readiness can be reported from within `b_core_client_start` itself; if a status-changed handler running then stops the client, `b_core_client_start` returns `FALSE`.
 
-`b_core_client_remove_device` waits for a reconfiguration of the device that is already running, for
-up to 60 seconds, before removing the device. So it can take that long, and shouldn't be called from
-a handler that the reconfiguration is waiting for.
+`b_core_client_remove_device` waits for a reconfiguration of the device that is already running, for up to 60 seconds, before removing the device. So it can take that long, and shouldn't be called from a handler that the reconfiguration is waiting for.
 

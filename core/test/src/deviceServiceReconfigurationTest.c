@@ -137,11 +137,16 @@ static bool passReleased;
 static void (*metadataHook)(const char *uuid); // run once from the next metadata-updated event, as a client handler
 static bool removedFromMetadataHandler;
 static gint64 actFromMetadataHandlerUsecs;
-static bool failDeviceSave;         // saving a device record fails, as a storage failure would
-static int configureCount;          // calls of the fake driver's configureDevice()
-static void (*configureHook)(void); // run once from the next configureDevice()
-static int deviceSaveCount; // calls of jsonDatabaseAddDevice() since the last reset (see ResetDeviceSaveCount())
-static int completionCount;         // calls of RecordCompletion()
+static bool failDeviceSave;            // saving a device record fails, as a storage failure would
+static int configureCount;             // calls of the fake driver's configureDevice()
+static void (*configureHook)(void);    // run once from the next configureDevice()
+static int deviceSaveCount;            // calls of jsonDatabaseReplaceDevice() since the last reset
+static bool removeRecordBeforeReplace; // delete the record just before a reconfiguration replaces it
+static bool fakeLabelEndpoint;         // the fake driver gives the rebuilt endpoint a label resource
+static int resourceUpdatedEventCount;
+static gchar *lastUpdatedResourceUri;
+static gchar *lastUpdatedResourceValue;
+static int completionCount; // calls of RecordCompletion()
 static bool completionResult;
 static bool readyDuringStart; // deliver readiness from within start, as the subsystem manager can
 static int commFailShutdownCount;
@@ -149,8 +154,8 @@ static void (*readyEventHook)(void);
 
 static bool probeShutdownWait;
 static const char *requestWhileCancelling; // device to request a reconfiguration of once a cancel was attempted
-static bool requestDuringSwap;             // make that request while its record is briefly missing, as mid-swap
-// The missingRecordOnCheck'th record check (from 1) for this device reports none, as if mid-swap or just deleted.
+static bool requestDuringSwap;             // make that request while its record is briefly missing
+// The missingRecordOnCheck'th record check (from 1) for this device reports none, as if briefly missing or deleted.
 static const char *missingRecordUuid;
 static int missingRecordOnCheck;
 static int recordChecks;
@@ -291,11 +296,27 @@ static bool FakeFetchInitialResourceValues(void *ctx, icDevice *device, icInitia
     return true;
 }
 
+#define FAKE_ENDPOINT_ID              "1"
+#define FAKE_DEFAULT_LABEL            "default label"
+#define FAKE_ENDPOINT_LABEL_URI(uuid) "/" uuid "/ep/" FAKE_ENDPOINT_ID "/r/" COMMON_ENDPOINT_RESOURCE_LABEL
+
+// With fakeLabelEndpoint, the rebuilt device's endpoint FAKE_ENDPOINT_ID has a label resource the stored endpoint
+// doesn't have, as when a new profile version adds one.
 static bool FakeRegisterResources(void *ctx, icDevice *device, icInitialResourceValues *initialResourceValues)
 {
     (void) ctx;
-    (void) device;
     (void) initialResourceValues;
+
+    if (fakeLabelEndpoint == true)
+    {
+        icDeviceEndpoint *endpoint = createEndpoint(device, FAKE_ENDPOINT_ID, "fakeProfile", true);
+        createEndpointResource(endpoint,
+                               COMMON_ENDPOINT_RESOURCE_LABEL,
+                               FAKE_DEFAULT_LABEL,
+                               RESOURCE_TYPE_LABEL,
+                               RESOURCE_MODE_READWRITEABLE | RESOURCE_MODE_EMIT_EVENTS,
+                               CACHING_POLICY_ALWAYS);
+    }
 
     return true;
 }
@@ -659,12 +680,22 @@ void __wrap_sendMetadataUpdatedEvent(icDeviceMetadata *metadata)
     }
 }
 
-bool __real_jsonDatabaseAddDevice(icDevice *device);
+bool __real_jsonDatabaseReplaceDevice(icDevice *device,
+                                      jsonDatabaseReplaceMergeFunc merge,
+                                      void *mergeContext,
+                                      icDevice **previous);
 
-bool __wrap_jsonDatabaseAddDevice(icDevice *device)
+// Counts reconfiguration commits. With failDeviceSave, the replacement fails as a storage failure would (the stored
+// record is kept); with removeRecordBeforeReplace, the record is deleted just before, as by a removal racing the
+// commit.
+bool __wrap_jsonDatabaseReplaceDevice(icDevice *device,
+                                      jsonDatabaseReplaceMergeFunc merge,
+                                      void *mergeContext,
+                                      icDevice **previous)
 {
     g_mutex_lock(&fakeLock);
     deviceSaveCount++;
+    bool removeFirst = removeRecordBeforeReplace;
     g_mutex_unlock(&fakeLock);
 
     if (failDeviceSave == true)
@@ -672,7 +703,25 @@ bool __wrap_jsonDatabaseAddDevice(icDevice *device)
         return false;
     }
 
-    return __real_jsonDatabaseAddDevice(device);
+    if (removeFirst == true)
+    {
+        __real_jsonDatabaseRemoveDeviceById(device->uuid);
+    }
+
+    return __real_jsonDatabaseReplaceDevice(device, merge, mergeContext, previous);
+}
+
+void __wrap_sendResourceUpdatedEvent(icDeviceResource *resource, cJSON *metadata)
+{
+    (void) metadata;
+
+    g_mutex_lock(&fakeLock);
+    resourceUpdatedEventCount++;
+    g_free(lastUpdatedResourceUri);
+    lastUpdatedResourceUri = g_strdup(resource->uri);
+    g_free(lastUpdatedResourceValue);
+    lastUpdatedResourceValue = g_strdup(resource->value);
+    g_mutex_unlock(&fakeLock);
 }
 
 /* ---------------------------------------------------------------------------------------------------------------- */
@@ -1033,6 +1082,11 @@ static void ResetFakes(void)
     removedFromMetadataHandler = false;
     actFromMetadataHandlerUsecs = 0;
     failDeviceSave = false;
+    removeRecordBeforeReplace = false;
+    fakeLabelEndpoint = false;
+    resourceUpdatedEventCount = 0;
+    g_clear_pointer(&lastUpdatedResourceUri, g_free);
+    g_clear_pointer(&lastUpdatedResourceValue, g_free);
     completionCount = 0;
     configureCount = 0;
     configureHook = NULL;
@@ -1365,7 +1419,7 @@ static void test_reconfigurationReplacesDeviceAndReportsSuccess(void **state)
     assert_int_equal(GetSyncCount("complete"), 0);
 }
 
-// A reconfiguration whose rebuilt device can't be saved is reported as a failure, sends no success event, and doesn't
+// A reconfiguration whose rebuilt device can't be saved is reported as a failure, keeps the stored record, and doesn't
 // leave the device pending.
 static void test_reconfigurationSaveFailureNotReportedAsSuccess(void **state)
 {
@@ -1380,7 +1434,10 @@ static void test_reconfigurationSaveFailureNotReportedAsSuccess(void **state)
 
     assert_int_equal(completionCount, 1);
     assert_false(completionResult);
-    assert_int_equal(finishedEventCount, 0); // the failed save left no record, so no event at all
+    assert_int_equal(finishedEventCount, 1);
+    assert_false(finishedEventSucceeded);
+    assert_true(jsonDatabaseIsDeviceKnown("complete"));
+    assert_int_equal(GetStoredClassVersion("complete"), STALE_CLASS_VERSION);
     assert_false(deviceServiceIsReconfigurationPending("complete"));
 }
 
@@ -1477,6 +1534,179 @@ static void PrepareReconfigurationReachingConfigure(void (*hook)(void))
     g_mutex_lock(&fakeLock);
     deviceSaveCount = 0;
     g_mutex_unlock(&fakeLock);
+}
+
+// A stored device with endpoint FAKE_ENDPOINT_ID but no label resource, as before a profile version that adds one.
+static void AddCompleteDeviceWithEndpoint(const char *uuid, uint8_t classVersion)
+{
+    AddCompleteDevice(uuid, classVersion);
+
+    icDevice *device = jsonDatabaseGetDeviceById(uuid);
+    assert_non_null(device);
+    icDeviceEndpoint *endpoint = createEndpoint(device, FAKE_ENDPOINT_ID, "fakeProfile", true);
+    endpoint->uri = stringBuilder("%s/ep/%s", device->uri, FAKE_ENDPOINT_ID);
+    assert_true(jsonDatabaseRemoveDeviceById(uuid));
+    assert_true(jsonDatabaseAddDevice(device));
+    deviceDestroy(device);
+}
+
+static gchar *GetStoredResourceValue(const char *uri)
+{
+    icDeviceResource *resource = deviceServiceGetResourceByUri(uri);
+    gchar *value = resource != NULL ? g_strdup(resource->value) : NULL;
+    resourceDestroy(resource);
+
+    return value;
+}
+
+static void UpdateLabelDuringConfigure(void)
+{
+    // As a driver reporting the device's name while it is being reconfigured: the stored record has no label yet.
+    updateResource("complete", FAKE_ENDPOINT_ID, COMMON_ENDPOINT_RESOURCE_LABEL, "Hallway", NULL);
+}
+
+static void WriteMetadataDuringConfigure(void)
+{
+    assert_true(deviceServiceSetMetadata("/complete/m/custom", "written during reconfiguration"));
+}
+
+// An update made while the reconfiguration runs, to a resource only the rebuilt device has, is replayed onto the
+// rebuilt record and reported with resource-updated.
+static void test_reconfigurationReplaysUpdateMadeWhileItRuns(void **state)
+{
+    (void) state;
+
+    AddCompleteDeviceWithEndpoint("complete", STALE_CLASS_VERSION);
+    deviceServiceReconfigureDevice("complete", 0, RecordCompletion, false);
+    readyForDevices();
+    fakeLabelEndpoint = true;
+    configureHook = UpdateLabelDuringConfigure;
+
+    RunScheduledTask(0);
+
+    assert_true(completionResult);
+    g_autofree gchar *label = GetStoredResourceValue(FAKE_ENDPOINT_LABEL_URI("complete"));
+    assert_string_equal(label, "Hallway");
+    assert_true(resourceUpdatedEventCount >= 1);
+    assert_string_equal(lastUpdatedResourceUri, FAKE_ENDPOINT_LABEL_URI("complete"));
+    assert_string_equal(lastUpdatedResourceValue, "Hallway");
+}
+
+// Updates are recorded only while the reconfiguration runs: one made while it is merely scheduled is not replayed.
+static void test_reconfigurationIgnoresUpdatesMadeBeforeItRuns(void **state)
+{
+    (void) state;
+
+    AddCompleteDeviceWithEndpoint("complete", STALE_CLASS_VERSION);
+    deviceServiceReconfigureDevice("complete", 0, RecordCompletion, false);
+    readyForDevices();
+    fakeLabelEndpoint = true;
+    UpdateLabelDuringConfigure();
+
+    RunScheduledTask(0);
+
+    assert_true(completionResult);
+    g_autofree gchar *label = GetStoredResourceValue(FAKE_ENDPOINT_LABEL_URI("complete"));
+    assert_string_equal(label, FAKE_DEFAULT_LABEL);
+}
+
+// Metadata written after the reconfiguration took its snapshot survives the replacement: custom data is carried over
+// from the stored record as it is at commit time.
+static void test_reconfigurationKeepsMetadataWrittenWhileItRuns(void **state)
+{
+    (void) state;
+
+    PrepareReconfigurationReachingConfigure(WriteMetadataDuringConfigure);
+
+    RunScheduledTask(0);
+
+    assert_true(completionResult);
+    g_autofree char *value = NULL;
+    assert_true(deviceServiceGetMetadata("/complete/m/custom", &value));
+    assert_string_equal(value, "written during reconfiguration");
+}
+
+// A driver that doesn't provide fetchInitialResourceValues (it is optional, as when pairing) can still be reconfigured.
+static void test_reconfigurationWithoutFetchInitialResourceValues(void **state)
+{
+    (void) state;
+
+    AddCompleteDevice("complete", STALE_CLASS_VERSION);
+    deviceServiceReconfigureDevice("complete", 0, RecordCompletion, false);
+    readyForDevices();
+    fakeDriver.fetchInitialResourceValues = NULL;
+
+    RunScheduledTask(0);
+
+    assert_true(completionResult);
+    assert_int_equal(GetStoredClassVersion("complete"), CURRENT_CLASS_VERSION);
+}
+
+// A record deleted after the reconfiguration's last check but before its commit is not brought back.
+static void test_reconfigurationDoesNotRestoreRecordRemovedBeforeCommit(void **state)
+{
+    (void) state;
+
+    AddCompleteDevice("complete", STALE_CLASS_VERSION);
+    deviceServiceReconfigureDevice("complete", 0, RecordCompletion, false);
+    readyForDevices();
+    removeRecordBeforeReplace = true;
+
+    RunScheduledTask(0);
+
+    assert_false(completionResult);
+    assert_false(jsonDatabaseIsDeviceKnown("complete"));
+    assert_int_equal(finishedEventCount, 0);
+}
+
+typedef struct
+{
+    gint stop;
+    int lookups;
+    int misses;
+} ReaderState;
+
+static gpointer ReadDeviceUntilStopped(gpointer data)
+{
+    ReaderState *reader = data;
+
+    while (g_atomic_int_get(&reader->stop) == 0)
+    {
+        icDevice *device = jsonDatabaseGetDeviceById("complete");
+        if (device == NULL || jsonDatabaseIsDeviceKnown("complete") == false)
+        {
+            reader->misses++;
+        }
+        deviceDestroy(device);
+        reader->lookups++;
+    }
+
+    return NULL;
+}
+
+// While a record is being replaced, a reader running alongside always finds the device.
+static void test_readerNeverSeesDeviceMissingDuringReplace(void **state)
+{
+    (void) state;
+
+    AddCompleteDevice("complete", STALE_CLASS_VERSION);
+
+    ReaderState reader = {0};
+    GThread *thread = g_thread_new("reader", ReadDeviceUntilStopped, &reader);
+
+    for (int i = 0; i < 200; i++)
+    {
+        icDevice *replacement = jsonDatabaseGetDeviceById("complete");
+        assert_non_null(replacement);
+        assert_true(__real_jsonDatabaseReplaceDevice(replacement, NULL, NULL, NULL));
+        deviceDestroy(replacement);
+    }
+
+    g_atomic_int_set(&reader.stop, 1);
+    g_thread_join(thread);
+
+    assert_true(reader.lookups > 0);
+    assert_int_equal(reader.misses, 0);
 }
 
 // A removal on another thread that catches a reconfiguration running lets it finish (replacing the record and reporting
@@ -1943,8 +2173,8 @@ static void test_reconfigurationRequestedWhileRemovalCancelsIsNotLost(void **sta
     assert_true(deviceServiceIsReconfigurationPending("stale"));
 }
 
-// The same, with the request made while the device's record is briefly missing (as during a reconfiguration's swap): it
-// is still deferred, not refused as an unknown device.
+// The same, with the request made while the device's record is briefly missing: it is still deferred, not refused as an
+// unknown device.
 static void test_reconfigurationRequestedDuringSwapWhileRemovingIsNotLost(void **state)
 {
     (void) state;
@@ -1969,8 +2199,8 @@ static void test_reconfigurationRequestedDuringSwapWhileRemovingIsNotLost(void *
     assert_int_equal(scheduledTasks[1].delay, 60);
 }
 
-// A request whose first record check finds none (the record was briefly missing, e.g. a swap that has since finished)
-// and that finds no removal in progress reads the record again rather than refusing an existing device.
+// A request whose first record check finds none (the record was briefly missing) and that finds no removal in progress
+// reads the record again rather than refusing an existing device.
 static void test_reconfigurationOfBrieflyMissingRecordIsScheduled(void **state)
 {
     (void) state;
@@ -2287,6 +2517,17 @@ int main(int argc, const char **argv)
             test_reconfigurationReplacesDeviceAndReportsSuccess, SetupService, TeardownService),
         cmocka_unit_test_setup_teardown(
             test_reconfigurationSaveFailureNotReportedAsSuccess, SetupService, TeardownService),
+        cmocka_unit_test_setup_teardown(
+            test_reconfigurationReplaysUpdateMadeWhileItRuns, SetupService, TeardownService),
+        cmocka_unit_test_setup_teardown(
+            test_reconfigurationIgnoresUpdatesMadeBeforeItRuns, SetupService, TeardownService),
+        cmocka_unit_test_setup_teardown(
+            test_reconfigurationKeepsMetadataWrittenWhileItRuns, SetupService, TeardownService),
+        cmocka_unit_test_setup_teardown(
+            test_reconfigurationWithoutFetchInitialResourceValues, SetupService, TeardownService),
+        cmocka_unit_test_setup_teardown(
+            test_reconfigurationDoesNotRestoreRecordRemovedBeforeCommit, SetupService, TeardownService),
+        cmocka_unit_test_setup_teardown(test_readerNeverSeesDeviceMissingDuringReplace, SetupService, TeardownService),
         cmocka_unit_test_setup_teardown(
             test_removalFromRunningReconfigurationsMetadataHandler, SetupService, TeardownService),
         cmocka_unit_test_setup_teardown(

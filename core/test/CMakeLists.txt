@@ -81,7 +81,8 @@ bcore_add_cmocka_test(
         sendDeviceRemovedEvent
         sendEndpointRemovedEvent
         jsonDatabaseRemoveDeviceById
-        jsonDatabaseAddDevice
+        jsonDatabaseReplaceDevice
+        sendResourceUpdatedEvent
         jsonDatabaseIsDeviceKnown
         sendMetadataUpdatedEvent
         threadPoolAddTask

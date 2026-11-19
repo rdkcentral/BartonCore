@@ -94,6 +94,7 @@ typedef struct
 typedef struct
 {
     LocatorType locatorType;
+
     union
     {
         DeviceCacheEntry *deviceCacheEntry;
@@ -554,6 +555,7 @@ static bool migrateSysPropFile()
     }
     return retval;
 }
+
 /**
  * Load system properties from storage
  * @return true if successful, false otherwise
@@ -1105,6 +1107,72 @@ bool jsonDatabaseAddDevice(icDevice *device)
     return retval;
 }
 
+bool jsonDatabaseReplaceDevice(icDevice *device,
+                               jsonDatabaseReplaceMergeFunc merge,
+                               void *mergeContext,
+                               icDevice **previous)
+{
+    bool retval = false;
+
+    if (device == NULL || device->uuid == NULL)
+    {
+        icLogWarn(LOG_TAG, "Cannot replace NULL device or device with NULL uuid");
+        return false;
+    }
+
+    pthread_mutex_lock(&mtx);
+
+    DeviceCacheEntry *liveEntry = hashMapGet(devices, device->uuid, strlen(device->uuid) + 1);
+    if (liveEntry == NULL)
+    {
+        icLogWarn(LOG_TAG, "%s: device %s is not stored; not replacing it", __func__, device->uuid);
+    }
+    else if (merge != NULL && merge(liveEntry->device, device, mergeContext) == false)
+    {
+        icLogWarn(LOG_TAG, "%s: merge declined for device %s; keeping the stored record", __func__, device->uuid);
+    }
+    else if (saveDevice(device) == false)
+    {
+        icLogError(
+            LOG_TAG, "%s: failed to save replacement for device %s; keeping the stored record", __func__, device->uuid);
+    }
+    else
+    {
+        // The new record is on disk. Swap the cache entry; the lock keeps readers from seeing neither.
+        icDevice *oldDevice = deviceClone(liveEntry->device);
+        hashMapDelete(devices, device->uuid, strlen(device->uuid) + 1, freeDevicesItem);
+
+        if (loadDeviceIntoCache(deviceClone(device)))
+        {
+            retval = true;
+        }
+        else
+        {
+            icLogError(LOG_TAG,
+                       "%s: failed to cache replacement for device %s; restoring the old record",
+                       __func__,
+                       device->uuid);
+            if (loadDeviceIntoCache(deviceClone(oldDevice)) == false || saveDevice(oldDevice) == false)
+            {
+                icLogError(LOG_TAG, "%s: failed to restore the old record for device %s", __func__, device->uuid);
+            }
+        }
+
+        if (retval && previous != NULL)
+        {
+            *previous = oldDevice;
+        }
+        else
+        {
+            deviceDestroy(oldDevice);
+        }
+    }
+
+    pthread_mutex_unlock(&mtx);
+
+    return retval;
+}
+
 bool jsonDatabaseAddEndpoint(icDeviceEndpoint *endpoint)
 {
     bool retval = false;
@@ -1592,7 +1660,6 @@ bool jsonDatabaseSaveEndpoint(icDeviceEndpoint *endpoint)
 
     return retval;
 }
-
 
 // Resources
 /**

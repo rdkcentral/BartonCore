@@ -54,7 +54,6 @@ G_DECLARE_FINAL_TYPE(BCoreClient, b_core_client, B_CORE, CLIENT, GObject)
 // - BCoreReadResourceError: 1-99
 // - BCoreZigbeeChannelChangeError: 100-199
 // - BCoreReadMetadataError: 200-299
-// - BCoreServiceStateError: 300-399
 
 // TODO: We need to redefine the error codes with proper namespace prefixing (eg.
 // B_CORE_READ_RESOURCE_ERROR_NOT_READABLE = 1, etc.). This is, of course, a breaking change, so it should be scheduled
@@ -101,20 +100,6 @@ typedef enum
     METADATA_NOT_ACCESSIBLE = 200 // The metadata is not accessible
 } BCoreReadMetadataError;
 
-/**
- * BCoreServiceStateError:
- * @B_CORE_SERVICE_STATE_ERROR_NOT_READY: The service is not yet ready for device operation
- * @B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING: The targeted device is undergoing reconfiguration
- *
- * Error codes reported when the service or a targeted device is in a state that cannot
- * safely serve a request. Callers may retry once the condition clears.
- */
-typedef enum
-{
-    B_CORE_SERVICE_STATE_ERROR_NOT_READY = 300,
-    B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING = 301
-} BCoreServiceStateError;
-
 GQuark b_core_client_error_quark(void);
 
 /****************** Error Sets End **********************************/
@@ -141,6 +126,7 @@ GQuark b_core_client_error_quark(void);
 // signal handler args: BCoreDeviceConfigurationCompletedEvent *event
 // (also sent with session discovery type NONE when an existing device finishes reconfiguring; for
 // reconfigurations started during startup this may arrive before the status-changed READY event)
+// The device's endpoints and resources may have changed; re-read it if you keep a copy.
 #define B_CORE_CLIENT_SIGNAL_NAME_DEVICE_CONFIGURATION_FAILED    "device-configuration-failed"
 // signal handler args: BCoreDeviceConfigurationFailedEvent *event
 // (also sent with session discovery type NONE when an existing device's reconfiguration fails)
@@ -158,6 +144,8 @@ GQuark b_core_client_error_quark(void);
 // signal handler args: BCoreRecoveryStoppedEvent *event
 #define B_CORE_CLIENT_SIGNAL_NAME_RESOURCE_UPDATED               "resource-updated"
 // signal handler args: BCoreResourceUpdatedEvent *event
+// Also sent when an existing device is reconfigured, for each resource whose value the reconfiguration added or
+// changed.
 #define B_CORE_CLIENT_SIGNAL_NAME_DEVICE_REMOVED                 "device-removed"
 // signal handler args: BCoreDeviceRemovedEvent *event
 #define B_CORE_CLIENT_SIGNAL_NAME_ENDPOINT_REMOVED               "endpoint-removed"
@@ -248,8 +236,7 @@ gboolean b_core_client_start(BCoreClient *self);
  * running.
  *
  * A host that ends the process before this call returns does not lose the device being reconfigured: its
- * reconfiguration is retried the next time the service starts. The exception is the brief moment in which the
- * reconfiguration replaces the device's stored record, which is equally exposed to a crash or power loss.
+ * reconfiguration is retried the next time the service starts.
  */
 void b_core_client_stop(BCoreClient *self);
 
@@ -400,6 +387,10 @@ gboolean b_core_client_add_matter_device(BCoreClient *self, guint64 nodeId, guin
  *
  * @brief Get all devices in the system.
  *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed.
+ *
  * Returns: (element-type BCoreDevice) (transfer full): GList* - a list of devices in the system.
  */
 GList *b_core_client_get_devices(BCoreClient *self);
@@ -408,14 +399,14 @@ GList *b_core_client_get_devices(BCoreClient *self);
  * b_core_client_get_device_by_id
  * @self: the BCoreClient instance.
  * @id: the device id to search for.
- * @err: a GError to store any error that occurs.
  *
  * @brief Get a device by its id.
  *
- * Returns: (transfer full): BCoreDevice* - the device with the given id, or NULL if not found or on error.
- * On error, @err is set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
+ * Returns: (transfer full): BCoreDevice* - the device with the given id, or NULL if not found.
  */
-BCoreDevice *b_core_client_get_device_by_id(BCoreClient *self, const gchar *id, GError **err);
+BCoreDevice *b_core_client_get_device_by_id(BCoreClient *self, const gchar *id);
 
 /**
  * b_core_client_get_endpoints_by_profile
@@ -423,6 +414,10 @@ BCoreDevice *b_core_client_get_device_by_id(BCoreClient *self, const gchar *id, 
  * @profile: the profile to search for.
  *
  * @brief Retrieve a list of device endpoints that provide the given profile.
+ *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed.
  *
  * Returns: (element-type BCoreEndpoint) (transfer full): GList* - a list of BCoreEndpoints that
  * provide the given profile.
@@ -434,28 +429,27 @@ GList *b_core_client_get_endpoints_by_profile(BCoreClient *self, const gchar *pr
  * @self: the BCoreClient instance.
  * @deviceId: the endpoint's owning device id
  * @endpointId: the endpoint id to search for.
- * @err: a GError to store any error that occurs.
  *
  * @brief Retrieve an endpoint from the system by id.
  *
- * Returns: (transfer full): BCoreEndpoint* - the endpoint with the given id, or NULL if not found or on error.
- * On error, @err is set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
+ * Returns: (transfer full): BCoreEndpoint* - the endpoint with the given id, or NULL if not found.
  */
-BCoreEndpoint *
-b_core_client_get_endpoint_by_id(BCoreClient *self, const gchar *deviceId, const gchar *endpointId, GError **err);
+BCoreEndpoint *b_core_client_get_endpoint_by_id(BCoreClient *self, const gchar *deviceId, const gchar *endpointId);
 
 /**
  * b_core_client_get_endpoint_by_uri
  * @self: the BCoreClient instance.
  * @uri: the endpoint's uri
- * @err: a GError to store any error that occurs.
  *
  * @brief Retrieve an endpoint from the system by the endpoint's uri.
  *
- * Returns: (transfer full): BCoreEndpoint* - the endpoint with the given uri, or NULL if not found or on error.
- * On error, @err is set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
+ * Returns: (transfer full): BCoreEndpoint* - the endpoint with the given uri, or NULL if not found.
  */
-BCoreEndpoint *b_core_client_get_endpoint_by_uri(BCoreClient *self, const gchar *uri, GError **err);
+BCoreEndpoint *b_core_client_get_endpoint_by_uri(BCoreClient *self, const gchar *uri);
 
 /**
  * b_core_client_change_zigbee_channel
@@ -476,6 +470,10 @@ guint8 b_core_client_change_zigbee_channel(BCoreClient *self, guint8 channel, gb
  * @deviceClass: the device class to search for.
  *
  * @brief Get all devices in the system that are of the given device class.
+ *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed.
  *
  * Returns: (element-type BCoreDevice) (transfer full): GList* - a list of devices in the system that are of
  * the given device class.
@@ -553,6 +551,10 @@ gboolean b_core_client_reload_database(BCoreClient *self);
  *
  * @brief Get all devices within the given subsystem.
  *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed.
+ *
  * Returns: (element-type BCoreDevice) (transfer full): GList* - a list of devices within the given subsystem.
  */
 GList *b_core_client_get_devices_by_subsystem(BCoreClient *self, const gchar *subsystem);
@@ -565,9 +567,7 @@ GList *b_core_client_get_devices_by_subsystem(BCoreClient *self, const gchar *su
  *
  * @brief Read a resource from a device or endpoint by URI.
  *
- * Returns: gchar* - A string representing the resource value, or NULL on error. In addition to
- * BCoreReadResourceError codes, @err may be set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or
- * B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * Returns: gchar* - A string representing the resource value
  */
 gchar *b_core_client_read_resource(BCoreClient *self, const gchar *uri, GError **err);
 
@@ -575,27 +575,27 @@ gchar *b_core_client_read_resource(BCoreClient *self, const gchar *uri, GError *
  * b_core_client_get_device_by_uri
  * @self: the BCoreClient instance.
  * @uri: the device uri to search for.
- * @err: a GError to store any error that occurs.
  *
  * @brief Get a device by its uri.
  *
- * Returns: (transfer full): BCoreDevice* - the device with the given uri, or NULL if not found or on error.
- * On error, @err is set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
+ * Returns: (transfer full): BCoreDevice* - the device with the given uri, or NULL if not found.
  */
-BCoreDevice *b_core_client_get_device_by_uri(BCoreClient *self, const gchar *uri, GError **err);
+BCoreDevice *b_core_client_get_device_by_uri(BCoreClient *self, const gchar *uri);
 
 /**
  * b_core_client_get_resource_by_uri
  * @self: the BCoreClient instance.
  * @uri: the URI of the resource.
- * @err: a GError to store any error that occurs.
  *
  * @brief Get resource by its uri.
  *
- * Returns: (transfer full): BCoreResource* - the resource with the given uri, or NULL if not found or on error.
- * On error, @err is set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
+ * Returns: (transfer full): BCoreResource* - the resource with the given uri, or NULL if not found.
  */
-BCoreResource *b_core_client_get_resource_by_uri(BCoreClient *self, const gchar *uri, GError **err);
+BCoreResource *b_core_client_get_resource_by_uri(BCoreClient *self, const gchar *uri);
 
 /**
  * b_core_client_get_system_property
@@ -626,15 +626,12 @@ gboolean b_core_client_set_system_property(BCoreClient *self, const gchar *name,
  * @self: the BCoreClient instance.
  * @uri: the URI of the device or endpoint.
  * @value: the value to write to the resource's metadata.
- * @err: a GError to store any error that occurs.
  *
  * @brief Write metadata to a device or endpoint
  *
- * Returns: gboolean - TRUE if the metadata was written successfully, otherwise FALSE. When the write is refused
- * because of service state, @err is set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or
- * B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * Returns: gboolean - TRUE if the resource was written successfully, otherwise FALSE.
  */
-gboolean b_core_client_write_metadata(BCoreClient *self, const gchar *uri, const gchar *value, GError **err);
+gboolean b_core_client_write_metadata(BCoreClient *self, const gchar *uri, const gchar *value);
 
 /**
  * b_core_client_get_metadata_by_uri
@@ -655,9 +652,7 @@ GList *b_core_client_get_metadata_by_uri(BCoreClient *self, gchar *uriPattern);
  *
  * @brief Get the value of a metadata item at the provided URI.
  *
- * Returns: gchar* - the value of the metadata if successful and NULL on failure. In addition to
- * BCoreReadMetadataError codes, @err may be set to B_CORE_SERVICE_STATE_ERROR_NOT_READY or
- * B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING.
+ * Returns: gchar* - the value of the metadata if successful and NULL on failure.
  *
  */
 gchar *b_core_client_read_metadata(BCoreClient *self, const gchar *uri, GError **err);

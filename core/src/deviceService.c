@@ -66,8 +66,8 @@
 #include <resourceTypes.h>
 
 #ifdef BARTON_CONFIG_ZIGBEE
-#include <subsystems/zigbee/zigbeeSubsystem.h>
 #include "subsystems/zigbee/zigbeeEventTracker.h"
+#include <subsystems/zigbee/zigbeeSubsystem.h>
 #endif
 
 #ifdef BARTON_CONFIG_MATTER
@@ -314,9 +314,36 @@ struct ReconfigureDeviceContext
     // that thread (from a handler of an event the task sends) doesn't wait for it; see IsRunningOnThisThreadLocked().
     pthread_t runningThread;
     bool running;
+
+    // Resource updates made while the task runs, replayed onto the rebuilt record when it is committed (see
+    // RecordResourceUpdateDuringReconfiguration()).
+    pthread_mutex_t recordedUpdatesMtx;
+    icLinkedList *recordedUpdates; // RecordedResourceUpdate, in call order
 };
 
+// A resource update made while its device was being reconfigured.
+typedef struct
+{
+    char *endpointId; // NULL for a device-level resource
+    char *resourceId;
+    char *value;
+    uint64_t timeMillis;
+} RecordedResourceUpdate;
+
+static void DestroyRecordedResourceUpdate(void *item)
+{
+    RecordedResourceUpdate *update = item;
+    if (update != NULL)
+    {
+        free(update->endpointId);
+        free(update->resourceId);
+        free(update->value);
+        free(update);
+    }
+}
+
 static inline void releaseReconfigureDeviceContext(ReconfigureDeviceContext *ctx);
+static ReconfigureDeviceContext *acquireReconfigureDeviceContext(ReconfigureDeviceContext *ctx);
 G_DEFINE_AUTOPTR_CLEANUP_FUNC(ReconfigureDeviceContext, releaseReconfigureDeviceContext);
 
 static pthread_mutex_t discoveryControlMutex = PTHREAD_ERRORCHECK_MUTEX_INITIALIZER_NP;
@@ -353,10 +380,10 @@ static ObservabilityGauge *pendingReconfigurationGauge = NULL;
 static uint16_t discoveryTimeoutSeconds = 0;
 
 static discoverDeviceClassContext *startDiscoveryMonitorForDeviceClass(const char *deviceClass,
-                                                                icLinkedList *filters,
-                                                                uint16_t timeoutSeconds,
-                                                                bool findOrphanedDevices,
-                                                                RcDriverList *startedDrivers);
+                                                                       icLinkedList *filters,
+                                                                       uint16_t timeoutSeconds,
+                                                                       bool findOrphanedDevices,
+                                                                       RcDriverList *startedDrivers);
 
 static bool deviceServiceIsUriAccessible(const char *uri);
 
@@ -671,7 +698,8 @@ static bool checkDescriptorReadinessForDiscovery(const char *deviceClass, icLink
  * The returned list is never NULL but may be empty if all drivers failed.
  * Caller receives ownership of one reference and must call rc_driver_list_unref().
  */
-static RcDriverList *startDriverDiscoveryForDeviceClass(const char *deviceClass, bool findOrphanedDevices, bool *anyFailed)
+static RcDriverList *
+startDriverDiscoveryForDeviceClass(const char *deviceClass, bool findOrphanedDevices, bool *anyFailed)
 {
     RcDriverList *startedDrivers = rc_driver_list_new();
     icLinkedList *drivers = deviceDriverManagerGetDeviceDriversByDeviceClass(deviceClass);
@@ -774,7 +802,8 @@ static void rollbackFailedDiscovery(icHashMap *startedDriversPerClass, bool find
                 DeviceDriver *driver = (DeviceDriver *) linkedListIteratorGetNext(driverIterator);
                 if (driver->stopDiscoveringDevices != NULL)
                 {
-                    icLogDebug(LOG_TAG, "stopping %s for device class %s due to rollback", driver->driverName, deviceClass);
+                    icLogDebug(
+                        LOG_TAG, "stopping %s for device class %s due to rollback", driver->driverName, deviceClass);
                     driver->stopDiscoveringDevices(driver->callbackContext, deviceClass);
                 }
             }
@@ -815,8 +844,8 @@ static void startDiscoveryMonitors(icLinkedList *newDeviceClassDiscoveries,
         // Take a reference for the monitor context
         rc_driver_list_ref(startedDrivers);
 
-        discoverDeviceClassContext *ctx =
-            startDiscoveryMonitorForDeviceClass(deviceClass, filters, timeoutSeconds, findOrphanedDevices, startedDrivers);
+        discoverDeviceClassContext *ctx = startDiscoveryMonitorForDeviceClass(
+            deviceClass, filters, timeoutSeconds, findOrphanedDevices, startedDrivers);
         hashMapPut(activeDiscoveries, ctx->deviceClass, (uint16_t) (strlen(deviceClass) + 1), ctx);
     }
 
@@ -916,14 +945,16 @@ bool deviceServiceDiscoverStart(icLinkedList *deviceClasses,
             const char *deviceClass = linkedListIteratorGetNext(driverStartIterator);
             bool driverFailed = false;
 
-            RcDriverList *startedDrivers = startDriverDiscoveryForDeviceClass(deviceClass, findOrphanedDevices, &driverFailed);
+            RcDriverList *startedDrivers =
+                startDriverDiscoveryForDeviceClass(deviceClass, findOrphanedDevices, &driverFailed);
 
             if (driverFailed)
             {
                 anyDriverFailed = true;
             }
 
-            hashMapPut(startedDriversPerClass, (void *) deviceClass, (uint16_t) (strlen(deviceClass) + 1), startedDrivers);
+            hashMapPut(
+                startedDriversPerClass, (void *) deviceClass, (uint16_t) (strlen(deviceClass) + 1), startedDrivers);
         }
 
         // Phase 3: Handle success or rollback
@@ -1000,6 +1031,7 @@ struct OnboardMatterDeviceArgs
         char *setupPayload;
         uint64_t nodeId;
     };
+
     uint16_t timeoutSeconds;
 };
 
@@ -2056,10 +2088,10 @@ bool deviceServiceInitialize(BCoreClient *service)
 }
 
 static void OnCommFailMonitorIntervalPropertyChanged(BCorePropertyProvider *provider,
-                                                      const gchar *propertyName,
-                                                      const gchar *oldValue,
-                                                      const gchar *newValue,
-                                                      gpointer userData)
+                                                     const gchar *propertyName,
+                                                     const gchar *oldValue,
+                                                     const gchar *newValue,
+                                                     gpointer userData)
 {
     (void) provider;
     (void) oldValue;
@@ -2912,8 +2944,7 @@ static bool finalizeNewDevice(icDevice *device, bool sendEvents, bool inRepairMo
     if (tzResource != NULL)
     {
         g_autoptr(BCorePropertyProvider) propertyProvider = deviceServiceConfigurationGetPropertyProvider();
-        char *posixTZ =
-            b_core_property_provider_get_property_as_string(propertyProvider, POSIX_TIME_ZONE_PROP, NULL);
+        char *posixTZ = b_core_property_provider_get_property_as_string(propertyProvider, POSIX_TIME_ZONE_PROP, NULL);
         if (posixTZ != NULL)
         {
             deviceServiceWriteResource(tzResource->uri, posixTZ);
@@ -3070,12 +3101,59 @@ void deviceServiceUpdateEndpoint(icDevice *device, icDeviceEndpoint *endpoint)
     }
 }
 
+/*
+ * If a reconfiguration of the device is running, record this update so it can be replayed onto the rebuilt record when
+ * the reconfiguration commits it. Otherwise an update made after the reconfiguration took its snapshot would be lost:
+ * applied to the record about to be replaced, or dropped because the resource exists only in the new model.
+ */
+static void RecordResourceUpdateDuringReconfiguration(const char *deviceUuid,
+                                                      const char *endpointId,
+                                                      const char *resourceId,
+                                                      const char *newValue)
+{
+    if (deviceUuid == NULL || resourceId == NULL || strcmp(COMMON_DEVICE_RESOURCE_DATE_LAST_CONTACTED, resourceId) == 0)
+    {
+        return;
+    }
+
+    g_autoptr(ReconfigureDeviceContext) ctx = NULL;
+
+    mutexLock(&reconfigurationControlMutex);
+    if (pendingReconfiguration != NULL)
+    {
+        ReconfigureDeviceContext *pending =
+            hashMapGet(pendingReconfiguration, (char *) deviceUuid, (uint16_t) (strlen(deviceUuid) + 1));
+        if (pending != NULL && pending->running == true)
+        {
+            ctx = acquireReconfigureDeviceContext(pending);
+        }
+    }
+    mutexUnlock(&reconfigurationControlMutex);
+
+    if (ctx == NULL)
+    {
+        return;
+    }
+
+    RecordedResourceUpdate *update = calloc(1, sizeof(RecordedResourceUpdate));
+    update->endpointId = strdupOpt(endpointId);
+    update->resourceId = strdup(resourceId);
+    update->value = strdupOpt(newValue);
+    update->timeMillis = getCurrentUnixTimeMillis();
+
+    pthread_mutex_lock(&ctx->recordedUpdatesMtx);
+    linkedListAppend(ctx->recordedUpdates, update);
+    pthread_mutex_unlock(&ctx->recordedUpdatesMtx);
+}
+
 void updateResource(const char *deviceUuid,
                     const char *endpointId,
                     const char *resourceId,
                     const char *newValue,
                     cJSON *metadata)
 {
+    RecordResourceUpdateDuringReconfiguration(deviceUuid, endpointId, resourceId, newValue);
+
     // dont debug print on frequently updated resource ids to preserve log files
     icDeviceResource *resource = deviceServiceGetResourceByIdInternal(deviceUuid, endpointId, resourceId, false);
 
@@ -3479,8 +3557,7 @@ static void scheduleDeviceDescriptorsProcessingTask(void)
 
         g_autoptr(BCorePropertyProvider) propertyProvider = deviceServiceConfigurationGetPropertyProvider();
 
-        if (b_core_property_provider_get_property_as_bool(propertyProvider, TEST_FASTTIMERS_PROP, false) ==
-            true)
+        if (b_core_property_provider_get_property_as_bool(propertyProvider, TEST_FASTTIMERS_PROP, false) == true)
         {
             delayTimeUnits = DELAY_MILLIS;
         }
@@ -3575,8 +3652,8 @@ static void subsystemManagerReadyForDevicesCallback()
 
 static void PublishReadinessForDevices(void)
 {
-    // Mark every device needing reconfiguration as pending before readiness is published (to the client gate,
-    // device service status, drivers and the ready event), so no device is readable while awaiting replacement.
+    // Mark every device needing reconfiguration as pending before readiness is published (to device service status,
+    // drivers and the ready event), so a client that hears readiness already sees those devices as reconfiguring.
     startDeviceInitialization();
 
     // Shutdown sets its flag before clearing readiness under this mutex, so readiness is never re-published after it.
@@ -3681,8 +3758,8 @@ static void denylistDevice(const char *uuid)
     {
         g_autoptr(BCorePropertyProvider) propertyProvider = deviceServiceConfigurationGetPropertyProvider();
         AUTO_CLEAN(free_generic__auto)
-        char *propValue = b_core_property_provider_get_property_as_string(
-            propertyProvider, CPE_DENYLISTED_DEVICES_PROPERTY_NAME, "");
+        char *propValue =
+            b_core_property_provider_get_property_as_string(propertyProvider, CPE_DENYLISTED_DEVICES_PROPERTY_NAME, "");
         AUTO_CLEAN(cJSON_Delete__auto) cJSON *denylistedDevicesArray = cJSON_Parse(propValue);
 
         if (cJSON_IsArray(denylistedDevicesArray) == false)
@@ -3712,8 +3789,8 @@ bool deviceServiceIsDeviceDenylisted(const char *uuid)
 
     g_autoptr(BCorePropertyProvider) propertyProvider = deviceServiceConfigurationGetPropertyProvider();
     AUTO_CLEAN(free_generic__auto)
-    char *denylistedDevices = b_core_property_provider_get_property_as_string(
-        propertyProvider, CPE_DENYLISTED_DEVICES_PROPERTY_NAME, "");
+    char *denylistedDevices =
+        b_core_property_provider_get_property_as_string(propertyProvider, CPE_DENYLISTED_DEVICES_PROPERTY_NAME, "");
 
     if (stringIsEmpty(denylistedDevices) == false)
     {
@@ -3901,97 +3978,210 @@ static char *getPartialUri(const char *uri, int numSlashes)
     return result;
 }
 
-static void
-yoinkResource(icDeviceResource *oldRes, icDevice *newDevice, icLinkedList *resources, const char *resourceId)
+static icDeviceEndpoint *FindEndpointInDevice(const icDevice *device, const char *endpointId)
 {
-    sbIcLinkedListIterator *newResIt = linkedListIteratorCreate(resources);
-    while (linkedListIteratorHasNext(newResIt) == true)
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(device->endpoints);
+    while (linkedListIteratorHasNext(it) == true)
     {
-        icDeviceResource *newRes = linkedListIteratorGetNext(newResIt);
-        if (stringCompare(resourceId, newRes->id, false) == 0)
+        icDeviceEndpoint *endpoint = linkedListIteratorGetNext(it);
+        if (stringCompare(endpoint->id, endpointId, false) == 0)
         {
-            // found it
-            free(newRes->value);
-            newRes->value = oldRes->value;
-            oldRes->value = NULL;
-            break;
+            return endpoint;
+        }
+    }
+
+    return NULL;
+}
+
+static icDeviceResource *FindResourceInList(icLinkedList *resources, const char *resourceId)
+{
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(resources);
+    while (linkedListIteratorHasNext(it) == true)
+    {
+        icDeviceResource *resource = linkedListIteratorGetNext(it);
+        if (stringCompare(resource->id, resourceId, false) == 0)
+        {
+            return resource;
+        }
+    }
+
+    return NULL;
+}
+
+static void SetResourceValue(icDeviceResource *resource, const char *value, uint64_t dateOfLastSyncMillis)
+{
+    free(resource->value);
+    resource->value = strdupOpt(value);
+    resource->dateOfLastSyncMillis = dateOfLastSyncMillis;
+}
+
+static void *CloneMetadataItem(void *item, void *context)
+{
+    (void) context;
+
+    return metadataClone((const icDeviceMetadata *) item);
+}
+
+static icLinkedList *CloneMetadataList(icLinkedList *metadata)
+{
+    return metadata == NULL ? linkedListCreate() : linkedListDeepClone(metadata, CloneMetadataItem, NULL);
+}
+
+/*
+ * jsonDatabaseReplaceMergeFunc for a reconfiguration, called with the database lock held. Carries custom data
+ * (metadata, date added, endpoint labels) over from the record as it is now rather than from the snapshot the
+ * reconfiguration started from, so writes made since the snapshot survive, then replays the resource updates recorded
+ * while the reconfiguration ran. Declines (keeping the stored record) if an endpoint of the stored record is missing
+ * from the rebuilt one.
+ */
+static bool MergeLiveDeviceDataForReconfiguration(const icDevice *liveDevice, icDevice *newDevice, void *context)
+{
+    ReconfigureDeviceContext *ctx = context;
+
+    linkedListDestroy(newDevice->metadata, (linkedListItemFreeFunc) metadataDestroy);
+    newDevice->metadata = CloneMetadataList(liveDevice->metadata);
+
+    icDeviceResource *liveDateAdded = FindResourceInList(liveDevice->resources, COMMON_DEVICE_RESOURCE_DATE_ADDED);
+    icDeviceResource *newDateAdded = FindResourceInList(newDevice->resources, COMMON_DEVICE_RESOURCE_DATE_ADDED);
+    if (liveDateAdded != NULL && newDateAdded != NULL)
+    {
+        SetResourceValue(newDateAdded, liveDateAdded->value, liveDateAdded->dateOfLastSyncMillis);
+    }
+
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(liveDevice->endpoints);
+    while (linkedListIteratorHasNext(it) == true)
+    {
+        icDeviceEndpoint *liveEndpoint = linkedListIteratorGetNext(it);
+        icDeviceEndpoint *newEndpoint = FindEndpointInDevice(newDevice, liveEndpoint->id);
+        if (newEndpoint == NULL)
+        {
+            icLogError(LOG_TAG,
+                       "%s: failed to match endpoints for metadata migration! (%s not found)",
+                       __func__,
+                       liveEndpoint->id);
+
+            return false;
+        }
+
+        linkedListDestroy(newEndpoint->metadata, (linkedListItemFreeFunc) metadataDestroy);
+        newEndpoint->metadata = CloneMetadataList(liveEndpoint->metadata);
+
+        icDeviceResource *liveLabel = FindResourceInList(liveEndpoint->resources, COMMON_ENDPOINT_RESOURCE_LABEL);
+        icDeviceResource *newLabel = FindResourceInList(newEndpoint->resources, COMMON_ENDPOINT_RESOURCE_LABEL);
+        if (liveLabel != NULL && newLabel != NULL)
+        {
+            SetResourceValue(newLabel, liveLabel->value, liveLabel->dateOfLastSyncMillis);
+        }
+    }
+
+    pthread_mutex_lock(&ctx->recordedUpdatesMtx);
+    sbIcLinkedListIterator *updateIt = linkedListIteratorCreate(ctx->recordedUpdates);
+    while (linkedListIteratorHasNext(updateIt) == true)
+    {
+        RecordedResourceUpdate *update = linkedListIteratorGetNext(updateIt);
+        icLinkedList *resources = newDevice->resources;
+        if (update->endpointId != NULL)
+        {
+            icDeviceEndpoint *endpoint = FindEndpointInDevice(newDevice, update->endpointId);
+            resources = endpoint != NULL ? endpoint->resources : NULL;
+        }
+
+        // Updates of resources the rebuilt device doesn't have are dropped, as they would be after the swap.
+        icDeviceResource *resource = resources != NULL ? FindResourceInList(resources, update->resourceId) : NULL;
+        if (resource != NULL)
+        {
+            icLogDebug(LOG_TAG,
+                       "%s: replaying update made during reconfiguration: device=%s endpoint=%s resource=%s",
+                       __func__,
+                       newDevice->uuid,
+                       stringCoalesce(update->endpointId),
+                       update->resourceId);
+            SetResourceValue(resource, update->value, update->timeMillis);
+        }
+    }
+    pthread_mutex_unlock(&ctx->recordedUpdatesMtx);
+
+    return true;
+}
+
+static void SendResourceChangeEvents(icLinkedList *previousResources, icLinkedList *currentResources)
+{
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(currentResources);
+    while (linkedListIteratorHasNext(it) == true)
+    {
+        icDeviceResource *resource = linkedListIteratorGetNext(it);
+        if ((resource->mode & RESOURCE_MODE_EMIT_EVENTS) == 0)
+        {
+            continue;
+        }
+
+        icDeviceResource *previous =
+            previousResources != NULL ? FindResourceInList(previousResources, resource->id) : NULL;
+        bool changed =
+            previous == NULL ? resource->value != NULL : stringCompare(previous->value, resource->value, false) != 0;
+        if (changed == true)
+        {
+            sendResourceUpdatedEvent(resource, NULL);
         }
     }
 }
 
 /*
- * Copy/move (aka 'yoink') some custom data from one device to another as part of reconfiguration.  This data
- * includes metadata, date added, and labels.  Return true on success.
- *
- * TODO: if a driver has any non-standard custom stuff that isnt covered here, this may need to get expanded
+ * Tell clients what a reconfiguration changed, with the event they already handle: resource-updated for each resource
+ * (that emits events) whose value is new or changed, on the device and on endpoints present in both records. Endpoints
+ * a reconfiguration adds are not reported here; clients learn of them from the completion event.
  */
-static bool yoinkCustomizedDeviceData(icDevice *oldDevice, icDevice *newDevice)
+static void SendReconfigurationChangeEvents(const icDevice *previous, icDevice *current)
 {
-    bool result = true;
+    SendResourceChangeEvents(previous->resources, current->resources);
 
-    linkedListDestroy(newDevice->metadata, (linkedListItemFreeFunc) metadataDestroy);
-    newDevice->metadata = oldDevice->metadata;
-    oldDevice->metadata = NULL;
-
-    // grab the original date added
-    AUTO_CLEAN(resourceDestroy__auto)
-    icDeviceResource *oldDateAddedRes =
-        deviceServiceGetResourceByIdInternal(oldDevice->uuid, NULL, COMMON_DEVICE_RESOURCE_DATE_ADDED, false);
-
-    // yoink the date added from old and apply to new
-    if (oldDateAddedRes != NULL)
-    {
-        yoinkResource(oldDateAddedRes, newDevice, newDevice->resources, COMMON_DEVICE_RESOURCE_DATE_ADDED);
-    }
-
-    // loop over each endpoint on the old device so we can yoink metadata and labels
-    sbIcLinkedListIterator *it = linkedListIteratorCreate(oldDevice->endpoints);
+    sbIcLinkedListIterator *it = linkedListIteratorCreate(current->endpoints);
     while (linkedListIteratorHasNext(it) == true)
     {
         icDeviceEndpoint *endpoint = linkedListIteratorGetNext(it);
-
-        // find the label resource, if it exists
-        AUTO_CLEAN(resourceDestroy__auto)
-        icDeviceResource *oldLabelRes =
-            deviceServiceGetResourceByIdInternal(oldDevice->uuid, endpoint->id, COMMON_ENDPOINT_RESOURCE_LABEL, false);
-
-        // find the matching endpoint on the new instance
-        bool endpointMatched = false;
-        sbIcLinkedListIterator *newIt = linkedListIteratorCreate(newDevice->endpoints);
-        while (linkedListIteratorHasNext(newIt) == true)
+        icDeviceEndpoint *previousEndpoint = FindEndpointInDevice(previous, endpoint->id);
+        if (previousEndpoint != NULL)
         {
-            icDeviceEndpoint *newEndpoint = linkedListIteratorGetNext(newIt);
-
-            if (stringCompare(endpoint->id, newEndpoint->id, false) == 0)
-            {
-                // this is the matching endpoint, engage yoinkification technology
-
-                linkedListDestroy(newEndpoint->metadata, (linkedListItemFreeFunc) metadataDestroy);
-                newEndpoint->metadata = endpoint->metadata;
-                endpoint->metadata = NULL;
-
-                if (oldLabelRes != NULL)
-                {
-                    // yoink the label from old and apply to new
-                    yoinkResource(oldLabelRes, newDevice, newEndpoint->resources, COMMON_ENDPOINT_RESOURCE_LABEL);
-                }
-
-                endpointMatched = true;
-            }
+            SendResourceChangeEvents(previousEndpoint->resources, endpoint->resources);
         }
+    }
+}
 
-        if (endpointMatched == false)
+/*
+ * Commit a rebuilt device: replace its stored record in one step (see jsonDatabaseReplaceDevice()), merging in live
+ * data and the updates recorded during the reconfiguration, then send the change events. The device is never without a
+ * record, and on failure (including a record removed meanwhile) the stored record is left as it is.
+ */
+static bool CommitReconfiguredDevice(ReconfigureDeviceContext *ctx, icDevice *newDevice)
+{
+    setUris(newDevice);
+
+    // if this device has the timezone resource, set it now (as finalizeNewDevice() does)
+    icDeviceResource *tzResource = deviceServiceFindDeviceResourceById(newDevice, COMMON_DEVICE_RESOURCE_TIMEZONE);
+    if (tzResource != NULL)
+    {
+        g_autoptr(BCorePropertyProvider) propertyProvider = deviceServiceConfigurationGetPropertyProvider();
+        char *posixTZ = b_core_property_provider_get_property_as_string(propertyProvider, POSIX_TIME_ZONE_PROP, NULL);
+        if (posixTZ != NULL)
         {
-            icLogError(LOG_TAG,
-                       "%s: failed to match endpoints for metadata migration! (%s not found)",
-                       __func__,
-                       endpoint->id);
-            result = false;
-            break;
+            deviceServiceWriteResource(tzResource->uri, posixTZ);
+            free(posixTZ);
         }
     }
 
-    return result;
+    icDevice *previous = NULL;
+    if (jsonDatabaseReplaceDevice(newDevice, MergeLiveDeviceDataForReconfiguration, ctx, &previous) == false)
+    {
+        return false;
+    }
+
+    icLogDebug(LOG_TAG, "device finalized:");
+    devicePrint(newDevice, "");
+
+    SendReconfigurationChangeEvents(previous, newDevice);
+    deviceDestroy(previous);
+
+    return true;
 }
 
 static void reconfigureDeviceTask(void *arg)
@@ -4038,6 +4228,11 @@ static void RunReconfiguration(ReconfigureDeviceContext *ctx)
 
         return;
     }
+
+    // Updates made before the snapshot below are already in it; only replay ones made after it.
+    pthread_mutex_lock(&ctx->recordedUpdatesMtx);
+    linkedListClear(ctx->recordedUpdates, DestroyRecordedResourceUpdate);
+    pthread_mutex_unlock(&ctx->recordedUpdatesMtx);
 
     DeviceDriver *driver = NULL;
     scoped_icDevice *device = deviceServiceGetDevice(deviceUuid);
@@ -4109,7 +4304,8 @@ static void RunReconfiguration(ReconfigureDeviceContext *ctx)
                 {
                     icError("failed to add common resources for reconfiguration");
                 }
-                else if (driver->fetchInitialResourceValues(driver->callbackContext, newDevice, initialValues) == false)
+                else if (driver->fetchInitialResourceValues != NULL &&
+                         driver->fetchInitialResourceValues(driver->callbackContext, newDevice, initialValues) == false)
                 {
                     icError("failed to fetch initial resource values for reconfiguration");
                 }
@@ -4119,10 +4315,9 @@ static void RunReconfiguration(ReconfigureDeviceContext *ctx)
                 }
                 else if (IsDeviceGoneOrStopping(deviceUuid) == true)
                 {
-                    // Don't save back a device whose record is gone (removed from a handler on this thread, or by a
-                    // removal that gave up waiting for this task), nor replace a record during shutdown. A removal that
-                    // gives up between this check and the swap below is still undone (see the follow-up on bounded
-                    // waits).
+                    // Don't replace a record during shutdown, nor try to for a device whose record is gone (removed
+                    // from a handler on this thread, or by a removal that gave up waiting for this task). A record
+                    // removed after this check is not brought back either: the replace below fails without one.
                     icWarn("device %s was removed or the service is stopping; not persisting its reconfiguration",
                            deviceUuid);
                 }
@@ -4130,28 +4325,21 @@ static void RunReconfiguration(ReconfigureDeviceContext *ctx)
                 {
                     icInfo("device reconfigured -- persisting.");
 
-                    // changes were likely made to the device, persist it.  Steal metadata from the old instance.
-                    result = yoinkCustomizedDeviceData(device, newDevice);
+                    // Replace the stored record in one step, carrying custom data over from it and replaying updates
+                    // made since the snapshot, then tell clients what changed. On failure the stored record is kept.
+                    result = CommitReconfiguredDevice(ctx, newDevice);
 
-                    if (result)
+                    if (result == false)
                     {
-                        jsonDatabaseRemoveDeviceById(device->uuid);
-
-                        // A failed save leaves no record of the device, so it must not be reported as reconfigured.
-                        result = finalizeNewDevice(newDevice, false, false);
-
-                        if (result == false)
-                        {
-                            icError("failed to persist reconfigured device %s", deviceUuid);
-                        }
-                        // remove the metadata since reconfiguration succeeded
-                        else if (deviceServiceRemoveMetadata(
-                                     deviceUuid, NULL, COMMON_DEVICE_METADATA_RECONFIGURATION_REQUIRED) == false)
-                        {
-                            icWarn("Failed to remove metadata %s for device: %s",
-                                   COMMON_DEVICE_METADATA_RECONFIGURATION_REQUIRED,
-                                   ctx->deviceUuid);
-                        }
+                        icError("failed to persist reconfigured device %s; its stored record is unchanged", deviceUuid);
+                    }
+                    // remove the metadata since reconfiguration succeeded
+                    else if (deviceServiceRemoveMetadata(
+                                 deviceUuid, NULL, COMMON_DEVICE_METADATA_RECONFIGURATION_REQUIRED) == false)
+                    {
+                        icWarn("Failed to remove metadata %s for device: %s",
+                               COMMON_DEVICE_METADATA_RECONFIGURATION_REQUIRED,
+                               ctx->deviceUuid);
                     }
                 }
 
@@ -4284,7 +4472,7 @@ static void reconfigurationCompletedCallback(bool result, const char *deviceUuid
 {
     // A failed startup reconfiguration falls back to synchronization. Run here, on the reconfiguration's thread while
     // the device is still pending, so a removal or shutdown waits for it as for the reconfiguration itself rather than
-    // overlapping it. Gated reads stay refused until it has run.
+    // overlapping it.
     if (result == false && SubsystemsAreReadyForDevices() == true)
     {
         g_autofree char *uuid = g_strdup(deviceUuid);
@@ -5189,6 +5377,8 @@ static void destroyReconfigureDeviceContext(ReconfigureDeviceContext *ctx)
         free(ctx->deviceUuid);
         pthread_mutex_destroy(&ctx->mtx);
         pthread_cond_destroy(&ctx->cond);
+        linkedListDestroy(ctx->recordedUpdates, DestroyRecordedResourceUpdate);
+        pthread_mutex_destroy(&ctx->recordedUpdatesMtx);
     }
 }
 
@@ -5842,6 +6032,8 @@ void deviceServiceReconfigureDevice(const char *deviceUuid,
     taskRef->shouldTerminate = false;
     taskRef->isSignaled = false;
     taskRef->isAllowedAsap = allowAsap;
+    pthread_mutex_init(&taskRef->recordedUpdatesMtx, NULL);
+    taskRef->recordedUpdates = linkedListCreate();
 
     // The RECONFIGURATION_TIMEOUT_SEC limits how long we should wait before we give up
     // trying to reconfigure a sleepy device.
@@ -5894,10 +6086,9 @@ void deviceServiceReconfigureDevice(const char *deviceUuid,
 
 /*
  * For a request whose device had no stored record. Under the control lock: refused while shutting down, and deferred
- * like any other request made during a removal if the device is being removed (it can have no record for a moment while
- * a reconfiguration swaps it). Otherwise the record is read again, outside the lock, in case it reappeared meanwhile
- * (for example a swap that finished and a removal that failed and ended). Returns RECONFIGURATION_INSERTED if the
- * request should go on to the insert.
+ * like any other request made during a removal if the device is being removed (the removal may already have deleted
+ * its record). Otherwise the record is read again, outside the lock, in case it reappeared meanwhile. Returns
+ * RECONFIGURATION_INSERTED if the request should go on to the insert.
  */
 static ReconfigurationInsertResult CheckDeviceWithoutRecord(const char *deviceUuid,
                                                             uint32_t delaySeconds,

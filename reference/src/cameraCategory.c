@@ -267,12 +267,11 @@ static bool cameraStreamFunc(BCoreClient *client, gint argc, gchar **argv)
     }
 
     // Verify device exists
-    g_autoptr(GError) err = NULL;
-    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, deviceId, &err);
+    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, deviceId);
 
     if (device == NULL)
     {
-        emitLookupFailure(err, "Device '%s'", deviceId);
+        emitError("Device '%s' not found\n", deviceId);
 
         return false;
     }

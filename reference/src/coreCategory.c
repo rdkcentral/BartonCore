@@ -356,12 +356,11 @@ static bool printDeviceFunc(BCoreClient *client, gint argc, gchar **argv)
 {
     g_return_val_if_fail(argc == 1, false);
 
-    g_autoptr(GError) err = NULL;
-    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, argv[0], &err);
+    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, argv[0]);
 
     if (device == NULL)
     {
-        emitLookupFailure(err, "Device '%s'", argv[0]);
+        emitError("Device '%s' not found\n", argv[0]);
 
         return false;
     }
@@ -538,18 +537,10 @@ static bool writeMetadataFunc(BCoreClient *client, gint argc, gchar **argv)
 {
     g_return_val_if_fail(argc == 1 || argc == 2, false);
 
-    g_autoptr(GError) err = NULL;
-    bool result = b_core_client_write_metadata(client, argv[0], argc == 2 ? argv[1] : NULL, &err);
+    bool result = b_core_client_write_metadata(client, argv[0], argc == 2 ? argv[1] : NULL);
     if (!result)
     {
-        if (err != NULL)
-        {
-            emitError("Failed to write metadata: %s\n", err->message);
-        }
-        else
-        {
-            emitError("Failed to write metadata\n");
-        }
+        emitError("Failed to write metadata\n");
     }
 
     return result;
@@ -735,12 +726,11 @@ static bool dumpDeviceFunc(BCoreClient *client, int argc, char **argv)
     (void) argc; // unused
     bool rc = false;
 
-    g_autoptr(GError) err = NULL;
-    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, argv[0], &err);
+    g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, argv[0]);
 
     if (device == NULL)
     {
-        emitLookupFailure(err, "Device '%s'", argv[0]);
+        emitError("Device '%s' not found\n", argv[0]);
 
         return false;
     }
@@ -843,16 +833,7 @@ static bool removeEndpointFunc(BCoreClient *client, gint argc, gchar **argv)
 {
     g_return_val_if_fail(argc == 1, false);
     bool result = true;
-    g_autoptr(GError) err = NULL;
-    g_autoptr(BCoreEndpoint) endpoint = b_core_client_get_endpoint_by_uri(client, argv[0], &err);
-
-    if (err != NULL)
-    {
-        emitLookupFailure(err, "Endpoint '%s'", argv[0]);
-
-        return false;
-    }
-
+    g_autoptr(BCoreEndpoint) endpoint = b_core_client_get_endpoint_by_uri(client, argv[0]);
     if (endpoint)
     {
         g_autofree gchar *deviceUuid = NULL;

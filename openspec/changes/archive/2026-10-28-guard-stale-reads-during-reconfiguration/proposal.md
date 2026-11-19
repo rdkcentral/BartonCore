@@ -1,59 +1,26 @@
 ## Why
 
-Public query APIs (`b_core_client_get_device_by_id()`, `get_resource_by_uri()`, etc.) return
-device data without checking whether the service — or the specific device being asked about — is
-in a consistent state. When a device undergoes reconfiguration (device-class version change,
-endpoint profile version revision, or a `reconfigurationRequired` metadata flag), the service
-rebuilds the device in the background: it removes the old `icDevice` from the database and persists
-a freshly constructed one. A client that queries that device during this window receives data that
-is valid at read time but almost immediately stale. This has been observed in a client during
-startup, where one component queries a device while the service reconfigures it.
+When the device service rebuilds an existing device in the background (reconfiguration after a firmware or driver update, or a device class or endpoint profile version change), public reads of that device can return data that is missing or about to change, and nothing tells the client to read it again:
 
-Crucially, the existing `READY_FOR_DEVICE_OPERATION` status event does **not** protect against
-this: that event is emitted *before* startup device initialization/reconfiguration begins, and
-`deviceServiceIsReadyForDeviceOperation()` never returns `false` again until shutdown. A client
-that correctly awaits readiness can still read a device mid-reconfiguration.
+- The rebuilt device replaces the stored one in two steps: the old record is deleted, then the new one is added. A read in between finds no device: a single-device lookup returns "not found", a metadata read returns nothing, a list omits the device, and a metadata write fails.
+- The reconfiguration builds the new record from a snapshot taken when it starts. Metadata written, and resource values updated, after the snapshot are lost: applied to a record that is about to be replaced, or dropped because the resource exists only in the new model.
+- The rebuilt device is saved without events, so a client that read the old model has no signal to re-read it.
+- At startup, readiness (`READY_FOR_DEVICE_OPERATION`) is published before devices needing reconfiguration are even flagged.
+
+This was confirmed in the integration tests of a downstream client. A service that loads its view of all devices at startup overlapped the startup reconfiguration on every boot observed (21 of 21). It built that view from the old model, and on some boots it read in the delete-to-add gap: an empty metadata read left a security zone without its cloud identifier, so its alarm reported the wrong device (a CI failure, reproduced deterministically by forcing that read into the gap), and a failed metadata read dropped a zone for the whole boot. A first version of this change refused reads of a device while it was reconfiguring; with that client minimally adapted to the new signatures, every boot dropped all of the device's zones, because the client treats a failed read as "absent" and does not retry. This change therefore keeps reads working and fixes the replacement itself.
 
 ## What Changes
 
-- Add a new error domain to the public client API covering service/device state:
-  `B_CORE_SERVICE_STATE_ERROR_NOT_READY` and `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING` (error-code range 300–399).
-- **BREAKING**: Add `GError **err` to the single-device functions that lack an error channel
-  (`get_device_by_id`, `get_device_by_uri`, `get_endpoint_by_id`, `get_endpoint_by_uri`,
-  `get_resource_by_uri`, `write_metadata`). `read_resource` and `read_metadata` already have one.
-  This is an ABI/API break requiring a major version bump, already anticipated by the error-code
-  namespacing TODO in `barton-core-client.h`.
-- Those eight functions SHALL fail with `B_CORE_SERVICE_STATE_ERROR_NOT_READY` until the service reports itself
-  ready for device operation, and with `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING` when the targeted device has
-  a reconfiguration pending or in progress.
-- List getters, `write_resource` and `execute_resource` are **not** gated and keep their signatures.
-  A reconfiguring device still exists and is still operable, and an empty list before readiness would
-  look like "no devices" to clients that mirror the list (e.g. a cloud sync that deletes what is
-  missing). `write_metadata` is gated because reconfiguration copies metadata from a snapshot taken
-  when it starts, so a write made while pending would be silently lost.
-- Announce when a reconfiguration finishes (`device-configuration-completed`/`-failed`, session
-  discovery type `NONE`). Reconfiguration was previously silent, so clients had no signal to re-read
-  a device whose data had just changed.
-- Gating lives exclusively in the public API layer (`api/c/src/barton-core-client.c`); the internal
-  `deviceServiceGet*` backend remains ungated because reconfiguration itself depends on it.
-- Close the startup race: flag devices needing reconfiguration as pending up front, and only then
-  publish readiness (status `isReadyForDeviceOperation`, driver notification, and the
-  `READY_FOR_DEVICE_OPERATION` event), so no observer sees "ready" before affected devices are gated.
-- Make the pending state trustworthy, since reads now depend on it: fix a use-after-free/data race on
-  the reconfiguration task handle when a zero-delay task finishes before scheduling returns (and the
-  related window in which a removal could not cancel a just-scheduled reconfiguration), clear the
-  pending state if scheduling fails, release the context reference that the cancel paths leaked, and
-  stop treating a reconfiguration that had already started as cancelled. Report the number of pending
-  reconfigurations as a metric.
-- Make the reconfiguration timed waits actually block (they used the wrong clock and returned at
-  once), so shutdown really waits for a running reconfiguration and removal and sleepy-device waits
-  no longer busy-spin.
-- Do not publish readiness if shutdown begins during the startup pass, and stop reporting it as soon
-  as shutdown begins.
-- Fix a pre-existing hang in `stopMainLoop()`: a quit issued before the event thread entered its main
-  loop was lost, so stopping the service right after starting it could block forever.
-- Correct the "Resource operations" requirement, which said `read_resource` reads from the device:
-  it returns the stored value unless the resource is never-cache, as the code already did.
+- Replace a reconfigured device's record in one step under the device database lock (`jsonDatabaseReplaceDevice()`): the new record is saved over the old one, a failed save keeps the old record, and a record deleted in the meantime is not restored. Readers see the old record or the new one, never neither.
+- Carry custom data (metadata, date added, endpoint labels) over from the record as stored at commit time rather than from the snapshot, and replay resource updates made while the reconfiguration task ran onto the new record.
+- After the replacement, report changed values with the existing `resource-updated` event, for resources on the device and its existing endpoints.
+- Announce when a reconfiguration finishes (`device-configuration-completed`/`-failed`, session discovery type `NONE`), after the change events.
+- At startup, flag devices needing reconfiguration as pending before publishing readiness, and do not publish readiness once shutdown has begun.
+- Make the pending state trustworthy: clear it on every exit path (scheduling failure, cancel), count a cancel only if it took effect, and fix a task-handle use-after-free when a zero-delay task finishes before scheduling returns. Report the number of pending reconfigurations as a `device.reconfiguration.pending` gauge.
+- Make the reconfiguration timed waits actually block (they used the wrong clock and returned at once), so removal and shutdown really wait for a running reconfiguration.
+- Fix pre-existing defects found along the way: a lost event-loop quit that could hang stop; shutdown claimed once; start returning false if stopped during start; shutdown waiting for a startup pass in progress; removal and stop made from a handler on a reconfiguration's own thread not waiting for themselves; removal refused once shutdown has begun; and a crash reconfiguring any device whose driver does not provide `fetchInitialResourceValues` (all Matter drivers), which is optional during pairing.
+- Document on the public API that returned objects are copies, that clients keeping a view should connect to the change signals before reading, and that the change signals also fire on reconfiguration.
+- Correct the "Resource operations" requirement, which said `read_resource` reads from the device: it returns the stored value unless the resource is never-cache, as the code already did.
 
 ## Capabilities
 
@@ -61,35 +28,24 @@ that correctly awaits readiness can still read a device mid-reconfiguration.
 <!-- None. This change modifies existing API and core-service behavior. -->
 
 ### Modified Capabilities
-- `public-api`: Single-device reads and `write_metadata` gain readiness/reconfiguration preconditions
-  and a new error domain; six signatures gain `GError **err` (breaking). Reconfiguration completion is
-  announced through the existing configuration signals.
-- `core-services`: Readiness is published only after devices requiring startup reconfiguration are
-  marked pending; the pending-reconfiguration state is cleared on every exit path.
+- `public-api`: Reads during a reconfiguration return the pre-reconfiguration model and never miss the device; writes during it are kept; reconfiguration changes are reported with the existing events and a completion event. No signature changes.
+- `core-services`: Atomic reconfiguration commit with live carry-over and update replay; readiness published only after devices requiring startup reconfiguration are flagged; the pending-reconfiguration state is cleared on every exit path.
 
 ## Impact
 
-- **Affected layers**: Public API (`api/c/public/barton-core-client.h`,
-  `api/c/src/barton-core-client.c`); Core service (`core/src/deviceService.c` readiness, reconfiguration
-  flagging and scheduling; `core/src/device/icDevice.c` URI parsing;
-  `core/src/event/deviceEventProducer.c` internal device lookups and the completion event).
-- **Affected APIs**: Breaking signature changes on the six functions above; new
-  `BCoreServiceStateError` enum and quark usage. `deviceServiceIsReadyForDeviceOperation()` and the
-  status's `isReadyForDeviceOperation` turn true slightly later (after the startup flagging pass).
-- **Consumers**: C callers (the in-repo reference app, and out-of-repo consumers) must
-  pass the new `GError **` argument. Python/GObject-Introspection callers need no code changes beyond
-  handling `GLib.Error`; the GIR typelib regenerates on install. See design.md "Migration Plan" for
-  consumer guidance.
-- **CMake flags**: No new flags. Behavior is protocol-agnostic and applies regardless of
-  `BCORE_ZIGBEE`, `BCORE_MATTER`, or `BCORE_THREAD`.
-- **Versioning**: Major version bump required due to the breaking API/ABI change.
+- **Affected layers**: Core service (`core/src/deviceService.c`: reconfiguration commit, update recording, readiness, scheduling and lifecycle; `core/src/database/jsonDatabase.c`: `jsonDatabaseReplaceDevice()`; `core/src/event/deviceEventProducer.c`: the completion event). Public API documentation only (`api/c/public/barton-core-client.h`, `api/c/public/events/barton-core-status-event.h`).
+- **Affected APIs**: No signature changes. Clients see new events on reconfiguration (`resource-updated`, and `device-configuration-completed`/`-failed` with discovery type `NONE`). `deviceServiceIsReadyForDeviceOperation()` and the status's `isReadyForDeviceOperation` turn true slightly later (after the startup flagging pass).
+- **Consumers**: No code changes are required. To benefit fully, a client that keeps a view of devices should connect to the change signals before reading, and re-read a device on its configuration event.
+- **CMake flags**: No new flags. Behavior is protocol-agnostic and applies regardless of `BCORE_ZIGBEE`, `BCORE_MATTER`, or `BCORE_THREAD`.
+- **Versioning**: No breaking change.
 
 ## Non-goals
 
-- Making the reconfiguration database swap itself atomic (removal + re-persist) — this change
-  surfaces an error/exclusion to callers rather than redesigning persistence.
-- Changing reconfiguration triggers or the reconfiguration algorithm.
-- Adding retry/backoff logic in clients; callers decide how to react to `B_CORE_SERVICE_STATE_ERROR_DEVICE_RECONFIGURING`.
-- Gating purely internal (non-public) call paths.
-- Gating list getters, resource writes/executes, `change_resource_mode()`, or
-  `open_commissioning_window()` (see design.md D4/D5).
+- Refusing or blocking reads while a device is reconfiguring (see design.md D1).
+- Delaying readiness until startup reconfigurations finish (see design.md D1).
+- Reaching clients that load their view before connecting to the change signals: no event can reach a client that is not yet listening.
+- Changing reconfiguration triggers or how drivers rebuild a device, including drivers that reset live resource values to defaults when they cannot read the device during a reconfiguration.
+- Replaying changes made through paths other than `updateResource()` (for example direct endpoint updates).
+- Coordinating synchronization with removal and reconfiguration (tried and dropped; see design.md D6).
+- Adding or removing endpoints through reconfiguration, and reporting such changes with `endpoint-added`/`endpoint-removed` (see design.md D4).
+- A query or flag telling clients a device is being reconfigured (see design.md D5).
