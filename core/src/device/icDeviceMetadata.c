@@ -77,6 +77,19 @@ void metadataPrint(icDeviceMetadata *metadata, const char *prefix)
     }
 }
 
+// strdupOpt() that aborts if memory runs out, so a clone never has a field silently missing.
+static char *StrdupOptOrAbort(const char *value)
+{
+    char *copy = strdupOpt(value);
+
+    if (value != NULL && copy == NULL)
+    {
+        icLogError(LOG_TAG, "%s: out of memory", __func__);
+        abort();
+    }
+
+    return copy;
+}
 
 icDeviceMetadata *metadataClone(const icDeviceMetadata *metadata)
 {
@@ -84,26 +97,18 @@ icDeviceMetadata *metadataClone(const icDeviceMetadata *metadata)
     if (metadata != NULL)
     {
         clone = (icDeviceMetadata *) calloc(1, sizeof(icDeviceMetadata));
-        if (metadata->endpointId != NULL)
+
+        if (clone == NULL)
         {
-            clone->endpointId = strdup(metadata->endpointId);
+            icLogError(LOG_TAG, "%s: out of memory", __func__);
+            abort();
         }
-        if (metadata->uri != NULL)
-        {
-            clone->uri = strdup(metadata->uri);
-        }
-        if (metadata->id != NULL)
-        {
-            clone->id = strdup(metadata->id);
-        }
-        if (metadata->deviceUuid != NULL)
-        {
-            clone->deviceUuid = strdup(metadata->deviceUuid);
-        }
-        if (metadata->value != NULL)
-        {
-            clone->value = strdup(metadata->value);
-        }
+
+        clone->endpointId = StrdupOptOrAbort(metadata->endpointId);
+        clone->uri = StrdupOptOrAbort(metadata->uri);
+        clone->id = StrdupOptOrAbort(metadata->id);
+        clone->deviceUuid = StrdupOptOrAbort(metadata->deviceUuid);
+        clone->value = StrdupOptOrAbort(metadata->value);
     }
     else
     {

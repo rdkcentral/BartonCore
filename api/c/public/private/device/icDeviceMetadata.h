@@ -43,6 +43,7 @@ typedef struct
 } icDeviceMetadata;
 
 void metadataDestroy(icDeviceMetadata *metadata);
+
 inline void metadataDestroy__auto(icDeviceMetadata **metadata)
 {
     metadataDestroy(*metadata);
@@ -56,7 +57,8 @@ void metadataPrint(icDeviceMetadata *metadata, const char *prefix);
  * Clone a metadata object
  *
  * @param metadata the metadata to clone
- * @return the metadata object
+ * @return the cloned metadata object, or NULL if metadata is NULL. Aborts the process if memory runs out (changes not
+ *         yet saved to storage are then lost), rather than returning a copy with fields missing.
  */
 icDeviceMetadata *metadataClone(const icDeviceMetadata *metadata);
 

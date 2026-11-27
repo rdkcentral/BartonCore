@@ -1107,6 +1107,53 @@ bool jsonDatabaseAddDevice(icDevice *device)
     return retval;
 }
 
+static void FreeCacheEntryOnly(void *key, void *value)
+{
+    // The key is the device uuid, owned by the device the entry held
+    (void) key;
+    free(value);
+}
+
+/*
+ * Take a device's entry out of the cache, as destroyCacheEntry() does, but keep the device and return it (caller owns
+ * it). Caller holds the lock.
+ */
+static icDevice *DetachCachedDevice(DeviceCacheEntry *entry)
+{
+    icDevice *device = entry->device;
+
+    removeDeviceURIEntries(device);
+    hashMapDelete(devices, device->uuid, strlen(device->uuid) + 1, FreeCacheEntryOnly);
+
+    return device;
+}
+
+/*
+ * Put a record just taken out of the cache back as it was; takes ownership of device. Caller holds the lock. It was
+ * cached before, so only an allocation failure can stop it; the file on disk is unchanged, and the record is then
+ * missing from the cache only until the database is next loaded.
+ */
+static void RestoreCachedDevice(icDevice *device, bool dirty)
+{
+    // For the log only: a failed load destroys device.
+    scoped_generic char *uuid = strdup(device->uuid);
+
+    if (loadDeviceIntoCache(device) == false)
+    {
+        icLogError(LOG_TAG, "%s: failed to restore device %s in the cache", __func__, stringCoalesce(uuid));
+
+        return;
+    }
+
+    // The cache owns device now.
+    DeviceCacheEntry *entry = hashMapGet(devices, device->uuid, strlen(device->uuid) + 1);
+
+    if (entry != NULL)
+    {
+        entry->dirty = dirty;
+    }
+}
+
 bool jsonDatabaseReplaceDevice(icDevice *device,
                                jsonDatabaseReplaceMergeFunc merge,
                                void *mergeContext,
@@ -1117,12 +1164,14 @@ bool jsonDatabaseReplaceDevice(icDevice *device,
     if (device == NULL || device->uuid == NULL)
     {
         icLogWarn(LOG_TAG, "Cannot replace NULL device or device with NULL uuid");
+
         return false;
     }
 
     pthread_mutex_lock(&mtx);
 
     DeviceCacheEntry *liveEntry = hashMapGet(devices, device->uuid, strlen(device->uuid) + 1);
+
     if (liveEntry == NULL)
     {
         icLogWarn(LOG_TAG, "%s: device %s is not stored; not replacing it", __func__, device->uuid);
@@ -1131,31 +1180,36 @@ bool jsonDatabaseReplaceDevice(icDevice *device,
     {
         icLogWarn(LOG_TAG, "%s: merge declined for device %s; keeping the stored record", __func__, device->uuid);
     }
-    else if (saveDevice(device) == false)
-    {
-        icLogError(
-            LOG_TAG, "%s: failed to save replacement for device %s; keeping the stored record", __func__, device->uuid);
-    }
     else
     {
-        // The new record is on disk. Swap the cache entry; the lock keeps readers from seeing neither.
-        icDevice *oldDevice = deviceClone(liveEntry->device);
-        hashMapDelete(devices, device->uuid, strlen(device->uuid) + 1, freeDevicesItem);
+        // Swap the cache entry first, so a replacement that can't be cached is refused before anything is written; the
+        // lock keeps readers from seeing neither. Only then save it, swapping back if that fails, so the file on disk
+        // never holds a record the cache refused, and a failure leaves the stored record unchanged in both.
+        bool oldDirty = liveEntry->dirty;
+        icDevice *oldDevice = DetachCachedDevice(liveEntry);
 
-        if (loadDeviceIntoCache(deviceClone(device)))
+        if (loadDeviceIntoCache(deviceClone(device)) == false)
         {
-            retval = true;
+            icLogError(LOG_TAG,
+                       "%s: failed to cache replacement for device %s; putting the stored record back",
+                       __func__,
+                       device->uuid);
+            RestoreCachedDevice(oldDevice, oldDirty);
+            oldDevice = NULL;
+        }
+        else if (saveDevice(device) == false)
+        {
+            icLogError(LOG_TAG,
+                       "%s: failed to save replacement for device %s; putting the stored record back",
+                       __func__,
+                       device->uuid);
+            hashMapDelete(devices, device->uuid, strlen(device->uuid) + 1, freeDevicesItem);
+            RestoreCachedDevice(oldDevice, oldDirty);
+            oldDevice = NULL;
         }
         else
         {
-            icLogError(LOG_TAG,
-                       "%s: failed to cache replacement for device %s; restoring the old record",
-                       __func__,
-                       device->uuid);
-            if (loadDeviceIntoCache(deviceClone(oldDevice)) == false || saveDevice(oldDevice) == false)
-            {
-                icLogError(LOG_TAG, "%s: failed to restore the old record for device %s", __func__, device->uuid);
-            }
+            retval = true;
         }
 
         if (retval && previous != NULL)
@@ -1735,6 +1789,102 @@ bool jsonDatabaseSaveResource(icDeviceResource *resource)
         }
         pthread_mutex_unlock(&mtx);
     }
+
+    return retval;
+}
+
+/*
+ * Mark the device holding a just-changed resource dirty and, unless the save is lazy, write it out. A failed write is
+ * logged by saveDevice(); the device then stays dirty, so the change is written with its next save or at cleanup.
+ * Caller holds the lock.
+ */
+static void SaveChangedResourceLocked(DeviceCacheEntry *entry, bool lazySave)
+{
+    entry->dirty = true;
+
+    if (lazySave == false && saveDevice(entry->device) == true)
+    {
+        entry->dirty = false;
+    }
+}
+
+// strdup() of an optional string that aborts if memory runs out, so a stored value is never silently cleared.
+static char *StrdupOptOrAbort(const char *value)
+{
+    char *copy = value != NULL ? strdup(value) : NULL;
+
+    if (value != NULL && copy == NULL)
+    {
+        icLogError(LOG_TAG, "%s: out of memory", __func__);
+        abort();
+    }
+
+    return copy;
+}
+
+bool jsonDatabaseSaveResourceValue(icDeviceResource *resource)
+{
+    bool retval = false;
+
+    if (resource == NULL || resource->uri == NULL)
+    {
+        return false;
+    }
+
+    pthread_mutex_lock(&mtx);
+
+    Locator *locator = (Locator *) hashMapGet(resourcesByUri, resource->uri, strlen(resource->uri) + 1);
+
+    if (locator != NULL && locator->locatorType == LOCATOR_TYPE_RESOURCE)
+    {
+        icDeviceResource *dbResource = locator->locator.resourceLocator.resource;
+
+        free(dbResource->value);
+        dbResource->value = StrdupOptOrAbort(resource->value);
+        dbResource->dateOfLastSyncMillis = resource->dateOfLastSyncMillis;
+        resource->mode = dbResource->mode;
+        resource->cachingPolicy = dbResource->cachingPolicy;
+
+        SaveChangedResourceLocked(locator->locator.resourceLocator.deviceCacheEntry,
+                                  (dbResource->mode & RESOURCE_MODE_LAZY_SAVE_NEXT) != 0);
+        retval = true;
+    }
+
+    pthread_mutex_unlock(&mtx);
+
+    return retval;
+}
+
+bool jsonDatabaseSaveResourceMode(icDeviceResource *resource)
+{
+    bool retval = false;
+
+    if (resource == NULL || resource->uri == NULL)
+    {
+        return false;
+    }
+
+    pthread_mutex_lock(&mtx);
+
+    Locator *locator = (Locator *) hashMapGet(resourcesByUri, resource->uri, strlen(resource->uri) + 1);
+
+    if (locator != NULL && locator->locatorType == LOCATOR_TYPE_RESOURCE)
+    {
+        icDeviceResource *dbResource = locator->locator.resourceLocator.resource;
+
+        dbResource->mode = resource->mode | (dbResource->mode & RESOURCE_MODE_SENSITIVE);
+        resource->mode = dbResource->mode;
+        free(resource->value);
+        resource->value = StrdupOptOrAbort(dbResource->value);
+        resource->cachingPolicy = dbResource->cachingPolicy;
+        resource->dateOfLastSyncMillis = dbResource->dateOfLastSyncMillis;
+
+        SaveChangedResourceLocked(locator->locator.resourceLocator.deviceCacheEntry,
+                                  (dbResource->mode & RESOURCE_MODE_LAZY_SAVE_NEXT) != 0);
+        retval = true;
+    }
+
+    pthread_mutex_unlock(&mtx);
 
     return retval;
 }

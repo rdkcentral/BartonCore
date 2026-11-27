@@ -2742,7 +2742,7 @@ static void test_sendDeviceConfigureCompletedEvent(void **state)
     sendDeviceConfigureCompletedEvent(deviceClass, deviceUuid, true);
 }
 
-static void test_sendDeviceReconfigurationFinishedEvent(void **state)
+static void test_sendDeviceReconfigurationEvents(void **state)
 {
     const gchar *deviceUuid = "uuid";
     const gchar *deviceClass = "deviceClass";
@@ -2750,8 +2750,8 @@ static void test_sendDeviceReconfigurationFinishedEvent(void **state)
     BCoreDiscoveryType discoveryType = B_CORE_DISCOVERY_TYPE_NONE;
 
     // Missing identity: nothing is emitted (listeners compare deviceClass, so it must not be NULL).
-    sendDeviceReconfigurationFinishedEvent(NULL, deviceUuid, true);
-    sendDeviceReconfigurationFinishedEvent(deviceClass, NULL, false);
+    sendDeviceReconfigurationCompletedEvent(NULL, deviceUuid);
+    sendDeviceReconfigurationFailedEvent(deviceClass, NULL);
 
     g_autoptr(BCoreDeviceConfigurationCompletedEvent) completedFixture =
         b_core_device_configuration_completed_event_new();
@@ -2770,7 +2770,7 @@ static void test_sendDeviceReconfigurationFinishedEvent(void **state)
                  (CheckParameterValue) checkBCoreDeviceConfigurationCompletedEventContents,
                  completedFixture);
 
-    sendDeviceReconfigurationFinishedEvent(deviceClass, deviceUuid, true);
+    sendDeviceReconfigurationCompletedEvent(deviceClass, deviceUuid);
 
     g_autoptr(BCoreDeviceConfigurationFailedEvent) failedFixture = b_core_device_configuration_failed_event_new();
     g_object_set(failedFixture,
@@ -2788,7 +2788,7 @@ static void test_sendDeviceReconfigurationFinishedEvent(void **state)
                  (CheckParameterValue) checkBCoreDeviceConfigurationFailedEventContents,
                  failedFixture);
 
-    sendDeviceReconfigurationFinishedEvent(deviceClass, deviceUuid, false);
+    sendDeviceReconfigurationFailedEvent(deviceClass, deviceUuid);
 }
 
 static void test_sendDeviceConfigureFailedEvent(void **state)
@@ -5534,7 +5534,7 @@ int main(int argc, const char **argv)
         cmocka_unit_test(test_sendDeviceConfigureStartedEvent),
         cmocka_unit_test(test_sendDeviceConfigureCompletedEvent),
         cmocka_unit_test(test_sendDeviceConfigureFailedEvent),
-        cmocka_unit_test(test_sendDeviceReconfigurationFinishedEvent),
+        cmocka_unit_test(test_sendDeviceReconfigurationEvents),
         cmocka_unit_test(test_sendDeviceAddedEvent),
         cmocka_unit_test(test_sendDeviceRecoveredEvent),
         cmocka_unit_test(test_sendDeviceDiscoveryCompletedEvent),

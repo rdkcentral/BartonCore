@@ -28,8 +28,8 @@ The `deviceService` SHALL orchestrate the complete service lifecycle in two phas
 - **THEN** it SHALL return at once without repeating any part of shutdown; a call that overlaps another stop SHALL NOT repeat any part of shutdown either, but overlapping calls are otherwise not supported
 
 #### Scenario: Stopped while starting
-- **WHEN** readiness is published from within `b_core_client_start()` and a handler of the ready event stops the client
-- **THEN** the stop SHALL complete without waiting for the start, and `b_core_client_start()` SHALL then return `FALSE` without starting anything further
+- **WHEN** readiness is published from within `b_core_client_start()`, on the thread calling it, and a handler of the ready event stops the client
+- **THEN** the stop SHALL complete without waiting for the start, and `b_core_client_start()` SHALL then return `FALSE` without starting anything further. Stopping the client from a handler on another thread while `b_core_client_start()` is still running is not supported
 
 ### Requirement: Reconfiguration pending state
 A device SHALL be reported as having a pending reconfiguration (`deviceServiceIsReconfigurationPending()`) from the moment its reconfiguration is registered for scheduling until that reconfiguration's work is done (before its completion event is sent), it is cancelled, or it fails to be scheduled, and at no other time.
@@ -39,7 +39,7 @@ A device SHALL be reported as having a pending reconfiguration (`deviceServiceIs
 - **THEN** the device SHALL no longer be reported as pending, and the reconfiguration context SHALL be released
 
 #### Scenario: Startup reconfiguration fails
-- **WHEN** a reconfiguration scheduled by the startup pass fails, and shutdown has not begun
+- **WHEN** a reconfiguration scheduled by the startup pass fails, shutdown has not begun, and the device still has a stored record
 - **THEN** the device SHALL be synchronized instead, on the reconfiguration's own thread before it stops being reported as pending, so a removal or shutdown waits for that synchronization as for the reconfiguration
 
 #### Scenario: Task finishes before scheduling returns
@@ -58,7 +58,7 @@ A device SHALL be reported as having a pending reconfiguration (`deviceServiceIs
 - **WHEN** a removal or shutdown tries to cancel a reconfiguration whose task has already started
 - **THEN** the device SHALL remain reported as pending until that task's work is done, the task SHALL be asked to terminate, and a removal SHALL wait for the task to finish, including sending any completion event, for up to 60 seconds
 - **AND** a running task whose device's record is gone, or whose service has begun shutting down, by the time it would replace that record SHALL NOT replace it; it SHALL finish as failed. This includes a record deleted between the task's last check and its replacement: the replacement SHALL fail rather than restore the record. A removal still waiting on another thread does not stop it: the task finishes, then the removal deletes the device
-- **AND** the request to terminate is honoured only by a task waiting for a sleepy device to check in; if the removal then fails, such a task MAY still fail because of it, without being requested again, unless a later check-in signal has replaced the request
+- **AND** the request to terminate is honored only by a task waiting for a sleepy device to check in; if the removal then fails, such a task MAY still fail because of it, without being requested again, unless a later check-in signal has replaced the request
 
 #### Scenario: Removal during shutdown
 - **WHEN** a device removal is made after shutdown has begun, or shutdown begins while it waits for a reconfiguration of the device
@@ -66,7 +66,7 @@ A device SHALL be reported as having a pending reconfiguration (`deviceServiceIs
 
 #### Scenario: Removal or stop from a running reconfiguration's own handler
 - **WHEN** a handler of an event a running reconfiguration task sends on its own thread (such as `metadata-updated` when it marks the device as needing reconfiguration) removes the device or stops the client
-- **THEN** the removal or shutdown SHALL NOT wait for that task; if the removal succeeded, or the client was stopped, the task SHALL then stop without replacing the device's stored record or sending a configuration event, and if the removal failed the task SHALL go on, subject only to the removal's request to terminate (which only a sleepy device's check-in wait honours, and a later check-in signal can replace)
+- **THEN** the removal or shutdown SHALL NOT wait for that task; if the removal succeeded, or the client was stopped, the task SHALL then stop without replacing the device's stored record or sending a configuration event, and if the removal failed the task SHALL go on, subject only to the removal's request to terminate (which only a sleepy device's check-in wait honors, and a later check-in signal can replace)
 
 #### Scenario: Same reconfiguration cancelled twice
 - **WHEN** two cancellers (for example a removal racing shutdown) both try to cancel the same not-yet-started reconfiguration
@@ -107,8 +107,9 @@ A device SHALL be reported as having a pending reconfiguration (`deviceServiceIs
 #### Scenario: Repeated startup pass while a reconfiguration is running
 - **WHEN** the startup pass runs again and a device it saw as needing reconfiguration is still pending reconfiguration by an earlier pass
 - **THEN** that device SHALL be neither reconfigured again nor synchronized by this pass
+
 ### Requirement: Atomic reconfiguration commit
-A reconfiguration SHALL replace the device's stored record in a single step under the device database lock (`jsonDatabaseReplaceDevice()`), so that no reader sees the device missing. The new record SHALL be saved over the old one; if saving fails, or the device has no stored record by then, the stored record SHALL be left unchanged and the reconfiguration SHALL finish as failed. Under the same lock, custom data SHALL be carried over from the record as stored at that moment (device and endpoint metadata, date added, endpoint labels), not from the snapshot the reconfiguration started from, and the resource updates made while the reconfiguration task ran (after its snapshot, excluding date-last-contacted) SHALL be replayed onto the new record in the order they were made, for resources the new record has. A driver's `fetchInitialResourceValues` callback SHALL be optional during reconfiguration, as it is during pairing.
+A reconfiguration SHALL replace the device's stored record in a single step under the device database lock (`jsonDatabaseReplaceDevice()`), so that no reader sees the device missing. The new record SHALL be saved over the old one; if it cannot be cached or saved, or the device has no stored record by then, the stored record SHALL be left unchanged, in the cache and on disk, and the reconfiguration SHALL finish as failed. Under the same lock, custom data SHALL be carried over from the record as stored at that moment (device and endpoint metadata other than the device's reconfiguration-required flag, which the commit clears; date added; endpoint labels), not from the snapshot the reconfiguration started from, and the latest update of each resource made while the reconfiguration task ran (excluding date-last-contacted; for up to 1024 different resources per reconfiguration, after which only resources already recorded keep being updated) SHALL be replayed onto the new record, for resources the new record has whose values `updateResource()` stores (all but those that are never cached and emit events, whose values it only reports). An update made through `updateResource()` while the task runs SHALL NOT write the stored model's mode or caching policy over the rebuilt record's, even if it read the resource before the commit and saves it after. A driver's `fetchInitialResourceValues` callback SHALL be optional during reconfiguration, as it is during pairing.
 
 #### Scenario: Save fails
 - **WHEN** the rebuilt record cannot be saved
@@ -123,12 +124,32 @@ A reconfiguration SHALL replace the device's stored record in a single step unde
 - **THEN** that metadata SHALL be present in the committed record
 
 #### Scenario: Update to a resource only the new model has
-- **WHEN** a resource update for the device is made while its reconfiguration task runs, for a resource the stored record lacks but the rebuilt one has
+- **WHEN** a resource update for the device is made while its reconfiguration task runs, for a resource the stored record lacks but the rebuilt one has, and it is one of the first 1024 different resources updated during the task
 - **THEN** the committed record SHALL hold that value, and `resource-updated` SHALL report it
 
 #### Scenario: Update made before the task runs
 - **WHEN** a resource update is made while the device's reconfiguration is scheduled but its task has not started
 - **THEN** it SHALL NOT be replayed onto the rebuilt record
+
+#### Scenario: Repeated updates while reconfiguring
+- **WHEN** a resource, one of the first 1024 different resources updated during the task, is updated many times while the device's reconfiguration task runs
+- **THEN** only its latest value SHALL be kept for replay, and the committed record SHALL hold that value
+
+#### Scenario: Never-cached value reported while reconfiguring
+- **WHEN** a value of a resource that is never cached and emits events is reported while the device's reconfiguration task runs
+- **THEN** it SHALL NOT be replayed onto the rebuilt record, and SHALL be reported with `resource-updated` only once
+
+#### Scenario: Stored never-cached value reported while reconfiguring
+- **WHEN** a value of a resource that is never cached and doesn't emit events is reported while the device's reconfiguration task runs
+- **THEN** it SHALL be replayed onto the rebuilt record, as `updateResource()` stores it, and no `resource-updated` SHALL be sent for it
+
+#### Scenario: Update straddling the commit
+- **WHEN** an update reads a resource before the reconfiguration's commit and saves it after, and the rebuilt model changed that resource's mode
+- **THEN** the committed record SHALL keep the rebuilt model's mode and caching policy
+
+#### Scenario: Update of a resource the commit dropped
+- **WHEN** an update, or a mode change, reads a resource before the reconfiguration's commit and saves it after, and the rebuilt model doesn't have that resource
+- **THEN** nothing SHALL be stored and no `resource-updated` SHALL be sent for it, and the mode change SHALL report failure
 
 #### Scenario: Driver without fetchInitialResourceValues
 - **WHEN** a device whose driver does not provide `fetchInitialResourceValues` is reconfigured

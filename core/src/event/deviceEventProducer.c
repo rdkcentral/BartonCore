@@ -837,23 +837,24 @@ void sendDeviceConfigureFailedEvent(const char *deviceClass, const char *uuid, b
     g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_FAILED], 0, event);
 }
 
-void sendDeviceReconfigurationFinishedEvent(const char *deviceClass, const char *uuid, bool succeeded)
+void sendDeviceReconfigurationCompletedEvent(const char *deviceClass, const char *uuid)
 {
     g_return_if_fail(deviceClass != NULL);
     g_return_if_fail(uuid != NULL);
 
-    if (succeeded)
-    {
-        g_autoptr(BCoreDeviceConfigurationCompletedEvent) event = b_core_device_configuration_completed_event_new();
-        SetDeviceConfigurationEventProperties(G_OBJECT(event), deviceClass, uuid, B_CORE_DISCOVERY_TYPE_NONE);
-        g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_COMPLETED], 0, event);
-    }
-    else
-    {
-        g_autoptr(BCoreDeviceConfigurationFailedEvent) event = b_core_device_configuration_failed_event_new();
-        SetDeviceConfigurationEventProperties(G_OBJECT(event), deviceClass, uuid, B_CORE_DISCOVERY_TYPE_NONE);
-        g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_FAILED], 0, event);
-    }
+    g_autoptr(BCoreDeviceConfigurationCompletedEvent) event = b_core_device_configuration_completed_event_new();
+    SetDeviceConfigurationEventProperties(G_OBJECT(event), deviceClass, uuid, B_CORE_DISCOVERY_TYPE_NONE);
+    g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_COMPLETED], 0, event);
+}
+
+void sendDeviceReconfigurationFailedEvent(const char *deviceClass, const char *uuid)
+{
+    g_return_if_fail(deviceClass != NULL);
+    g_return_if_fail(uuid != NULL);
+
+    g_autoptr(BCoreDeviceConfigurationFailedEvent) event = b_core_device_configuration_failed_event_new();
+    SetDeviceConfigurationEventProperties(G_OBJECT(event), deviceClass, uuid, B_CORE_DISCOVERY_TYPE_NONE);
+    g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_FAILED], 0, event);
 }
 
 void sendStorageChangedEvent(GFileMonitorEvent whatChanged)

@@ -77,11 +77,13 @@ bcore_add_cmocka_test(
         scheduleDelayTask
         cancelDelayTask
         sendDeviceServiceStatusEvent
-        sendDeviceReconfigurationFinishedEvent
+        sendDeviceReconfigurationCompletedEvent
+        sendDeviceReconfigurationFailedEvent
         sendDeviceRemovedEvent
         sendEndpointRemovedEvent
         jsonDatabaseRemoveDeviceById
         jsonDatabaseReplaceDevice
+        jsonDatabaseGetResourceByUri
         sendResourceUpdatedEvent
         jsonDatabaseIsDeviceKnown
         sendMetadataUpdatedEvent
