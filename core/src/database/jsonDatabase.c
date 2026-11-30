@@ -1154,6 +1154,103 @@ static void RestoreCachedDevice(icDevice *device, bool dirty)
     }
 }
 
+static bool StringCopied(const char *original, const char *copy)
+{
+    return original == NULL || copy != NULL;
+}
+
+// The clone functions leave out what they fail to copy, so a complete copy has every list item and string the
+// original has. metadataClone() aborts on its own failures.
+static bool ResourceListCopied(icLinkedList *original, icLinkedList *copy)
+{
+    if (original == NULL)
+    {
+        return true;
+    }
+
+    if (copy == NULL || linkedListCount(copy) != linkedListCount(original))
+    {
+        return false;
+    }
+
+    scoped_icLinkedListIterator *originalIt = linkedListIteratorCreate(original);
+    scoped_icLinkedListIterator *copyIt = linkedListIteratorCreate(copy);
+
+    while (linkedListIteratorHasNext(originalIt) == true)
+    {
+        const icDeviceResource *from = linkedListIteratorGetNext(originalIt);
+        const icDeviceResource *to = linkedListIteratorGetNext(copyIt);
+
+        if (StringCopied(from->id, to->id) == false || StringCopied(from->uri, to->uri) == false ||
+            StringCopied(from->type, to->type) == false || StringCopied(from->value, to->value) == false ||
+            StringCopied(from->deviceUuid, to->deviceUuid) == false ||
+            StringCopied(from->endpointId, to->endpointId) == false)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+static bool MetadataListCopied(icLinkedList *original, icLinkedList *copy)
+{
+    return original == NULL || (copy != NULL && linkedListCount(copy) == linkedListCount(original));
+}
+
+static bool EndpointListCopied(icLinkedList *original, icLinkedList *copy)
+{
+    if (original == NULL)
+    {
+        return true;
+    }
+
+    if (copy == NULL || linkedListCount(copy) != linkedListCount(original))
+    {
+        return false;
+    }
+
+    scoped_icLinkedListIterator *originalIt = linkedListIteratorCreate(original);
+    scoped_icLinkedListIterator *copyIt = linkedListIteratorCreate(copy);
+
+    while (linkedListIteratorHasNext(originalIt) == true)
+    {
+        const icDeviceEndpoint *from = linkedListIteratorGetNext(originalIt);
+        const icDeviceEndpoint *to = linkedListIteratorGetNext(copyIt);
+
+        if (StringCopied(from->id, to->id) == false || StringCopied(from->uri, to->uri) == false ||
+            StringCopied(from->profile, to->profile) == false ||
+            StringCopied(from->deviceUuid, to->deviceUuid) == false ||
+            ResourceListCopied(from->resources, to->resources) == false ||
+            MetadataListCopied(from->metadata, to->metadata) == false)
+        {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+// deviceClone() that aborts if memory runs out, so the cache never holds a replacement with data silently missing.
+static icDevice *CloneDeviceOrAbort(const icDevice *device)
+{
+    icDevice *clone = deviceClone(device);
+
+    if (clone == NULL || StringCopied(device->uuid, clone->uuid) == false ||
+        StringCopied(device->uri, clone->uri) == false ||
+        StringCopied(device->deviceClass, clone->deviceClass) == false ||
+        StringCopied(device->managingDeviceDriver, clone->managingDeviceDriver) == false ||
+        EndpointListCopied(device->endpoints, clone->endpoints) == false ||
+        ResourceListCopied(device->resources, clone->resources) == false ||
+        MetadataListCopied(device->metadata, clone->metadata) == false)
+    {
+        icLogError(LOG_TAG, "%s: out of memory", __func__);
+        abort();
+    }
+
+    return clone;
+}
+
 bool jsonDatabaseReplaceDevice(icDevice *device,
                                jsonDatabaseReplaceMergeFunc merge,
                                void *mergeContext,
@@ -1188,7 +1285,7 @@ bool jsonDatabaseReplaceDevice(icDevice *device,
         bool oldDirty = liveEntry->dirty;
         icDevice *oldDevice = DetachCachedDevice(liveEntry);
 
-        if (loadDeviceIntoCache(deviceClone(device)) == false)
+        if (loadDeviceIntoCache(CloneDeviceOrAbort(device)) == false)
         {
             icLogError(LOG_TAG,
                        "%s: failed to cache replacement for device %s; putting the stored record back",

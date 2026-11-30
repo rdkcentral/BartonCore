@@ -133,7 +133,8 @@ typedef bool (*jsonDatabaseReplaceMergeFunc)(const icDevice *liveDevice, icDevic
  * @return true on success; false if the device is not stored, the merge declined, or the replacement could not be
  * cached or saved. On false the stored record is unchanged. (Should putting it back in the cache fail, which only an
  * allocation failure can cause, it is missing from the cache until the database is next loaded; the file on disk is
- * still unchanged.)
+ * still unchanged.) Running out of memory while copying the replacement into the cache aborts the process rather than
+ * caching a partial copy.
  */
 bool jsonDatabaseReplaceDevice(icDevice *device,
                                jsonDatabaseReplaceMergeFunc merge,
