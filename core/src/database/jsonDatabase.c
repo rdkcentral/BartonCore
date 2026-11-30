@@ -1154,13 +1154,13 @@ static void RestoreCachedDevice(icDevice *device, bool dirty)
     }
 }
 
+// The clone functions leave out what they fail to copy, so a complete copy has every list item and string the
+// original has. metadataClone() aborts on its own failures.
 static bool StringCopied(const char *original, const char *copy)
 {
     return original == NULL || copy != NULL;
 }
 
-// The clone functions leave out what they fail to copy, so a complete copy has every list item and string the
-// original has. metadataClone() aborts on its own failures.
 static bool ResourceListCopied(icLinkedList *original, icLinkedList *copy)
 {
     if (original == NULL)
