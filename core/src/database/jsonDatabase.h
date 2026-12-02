@@ -112,6 +112,36 @@ bool jsonDatabaseSetSystemProperty(const char *key, const char *value);
 bool jsonDatabaseAddDevice(icDevice *device);
 
 /**
+ * Called by jsonDatabaseReplaceDevice() with the database lock held, to merge data from the record currently stored
+ * (liveDevice) into its replacement (newDevice) before the replacement is saved. liveDevice is the cached record
+ * itself, lent for the call: only read it, and don't keep pointers into it (copy what newDevice needs). The callback
+ * must not call back into the database. Return false to abandon the replacement and keep the stored record.
+ */
+typedef bool (*jsonDatabaseReplaceMergeFunc)(const icDevice *liveDevice, icDevice *newDevice, void *context);
+
+/**
+ * Atomically replace a device's stored record with a new one. Readers see either the old record or the new one,
+ * never neither. The replacement is cached, then saved over the old record; if either step fails, the old record is
+ * kept, in the cache and on disk.
+ *
+ * @param device the fully populated replacement, with URIs set. Caller still owns it. If merge is not NULL it is
+ * modified by the merge: on success it then matches what was stored; on failure it may be partly merged.
+ * @param merge optional callback that merges live data into the replacement (see jsonDatabaseReplaceMergeFunc)
+ * @param mergeContext passed to merge
+ * @param previous optional; on success, receives the record that was replaced, no longer cached (caller destroys it)
+ *
+ * @return true on success; false if the device is not stored, the merge declined, or the replacement could not be
+ * cached or saved. On false the stored record is unchanged. (Should putting it back in the cache fail, which only an
+ * allocation failure can cause, it is missing from the cache until the database is next loaded; the file on disk is
+ * still unchanged.) Running out of memory while copying the replacement into the cache aborts the process rather than
+ * caching a partial copy.
+ */
+bool jsonDatabaseReplaceDevice(icDevice *device,
+                               jsonDatabaseReplaceMergeFunc merge,
+                               void *mergeContext,
+                               icDevice **previous);
+
+/**
  * Add a new endpoint to the jsonDatabase.
  *
  * @param endpoint the fully populated icDeviceEndpoint structure to insert into the jsonDatabase. Caller
@@ -275,6 +305,32 @@ icDeviceResource *jsonDatabaseGetResourceByUri(const char *uri);
  * @return true if success, false otherwise
  */
 bool jsonDatabaseSaveResource(icDeviceResource *resource);
+
+/**
+ * Update only the value and dateOfLastSyncMillis of a stored resource, from resource, and then refresh resource's
+ * mode and cachingPolicy from the stored one. Unlike jsonDatabaseSaveResource(), a copy read before the device's record
+ * was replaced (for example by a reconfiguration) can't write the old model's mode or caching policy back. Saved to
+ * storage at once unless the stored resource's mode has RESOURCE_MODE_LAZY_SAVE_NEXT. Aborts the process if memory runs
+ * out copying the value (changes not yet saved to storage are then lost).
+ *
+ * @param resource the resource to take the value from, with its URI set
+ * @return true if the stored resource was updated; false if it is not stored. A failure to write storage is logged, and
+ * the change is then written with the device's next save or at cleanup.
+ */
+bool jsonDatabaseSaveResourceValue(icDeviceResource *resource);
+
+/**
+ * Update only the mode of a stored resource, from resource, and then refresh resource's value, cachingPolicy and
+ * dateOfLastSyncMillis from the stored one. RESOURCE_MODE_SENSITIVE is kept if the stored resource has it. Unlike
+ * jsonDatabaseSaveResource(), a copy read before the device's record was replaced can't write its old value back.
+ * Saved to storage at once unless the new mode has RESOURCE_MODE_LAZY_SAVE_NEXT. Aborts the process if memory runs out
+ * copying the stored value (changes not yet saved to storage are then lost).
+ *
+ * @param resource the resource to take the mode from, with its URI set
+ * @return true if the stored resource was updated; false if it is not stored. A failure to write storage is logged, and
+ * the change is then written with the device's next save or at cleanup.
+ */
+bool jsonDatabaseSaveResourceMode(icDeviceResource *resource);
 
 /**
  * Update the dateOfLastSyncMillis of a resource.  Note that this is a lazy save and does not write to storage

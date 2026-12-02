@@ -108,6 +108,8 @@ GQuark b_core_client_error_quark(void);
 
 #define B_CORE_CLIENT_SIGNAL_NAME_STATUS_CHANGED                 "status-changed"
 // signal handler args: BCoreStatusEvent *event
+// Stopping the client waits for the handlers of the event that reports readiness for device operations to return
+// (unless it is stopped from one of them), so a handler must not block on a thread that may be stopping the client.
 #define B_CORE_CLIENT_SIGNAL_NAME_DISCOVERY_STARTED              "discovery-started"
 // signal handler args: BCoreDiscoveryStartedEvent *event
 #define B_CORE_CLIENT_SIGNAL_NAME_RECOVERY_STARTED               "recovery-started"
@@ -122,8 +124,17 @@ GQuark b_core_client_error_quark(void);
 // signal handler args: BCoreDeviceConfigurationStartedEvent *event
 #define B_CORE_CLIENT_SIGNAL_NAME_DEVICE_CONFIGURATION_COMPLETED "device-configuration-completed"
 // signal handler args: BCoreDeviceConfigurationCompletedEvent *event
+// Also sent with session discovery type NONE when an existing device finishes reconfiguring. No
+// device-configuration-started comes before it, so check the session discovery type if your handler assumes a
+// discovery or recovery session. For a reconfiguration started during startup, it may arrive before the
+// status-changed READY event. The device's endpoints and resources may have changed; re-read it if you keep a copy.
+// Removing that device or stopping the client waits for the handlers of this event and of device-configuration-failed
+// to return, so a handler must not block on a thread that may be doing either.
 #define B_CORE_CLIENT_SIGNAL_NAME_DEVICE_CONFIGURATION_FAILED    "device-configuration-failed"
 // signal handler args: BCoreDeviceConfigurationFailedEvent *event
+// Also sent with session discovery type NONE when an existing device's reconfiguration fails, with no
+// device-configuration-started before it; the device is still paired. Removing that device or stopping the client
+// waits for this event's handlers too (see device-configuration-completed).
 #define B_CORE_CLIENT_SIGNAL_NAME_DEVICE_ADDED                   "device-added"
 // signal handler args: BCoreDeviceAddedEvent *event
 #define B_CORE_CLIENT_SIGNAL_NAME_DEVICE_RECOVERED               "device-recovered"
@@ -136,6 +147,16 @@ GQuark b_core_client_error_quark(void);
 // signal handler args: BCoreRecoveryStoppedEvent *event
 #define B_CORE_CLIENT_SIGNAL_NAME_RESOURCE_UPDATED               "resource-updated"
 // signal handler args: BCoreResourceUpdatedEvent *event
+// Also sent when an existing device is reconfigured, for each cached resource that emits events, on the device and its
+// existing endpoints, whose value the reconfiguration added or changed. These carry no metadata, and the value can be
+// the driver's default if it could not read the device. If the device reports a newer value while these events are
+// being sent, the resource is sent again with it, up to a limit; a value or mode that changes again before each
+// re-send can leave the last of these events older than the stored resource, so re-read the device on its
+// device-configuration-completed event, which follows them. If you stop a resource emitting events while these are
+// being sent, it can be sent again with its new mode, carrying its value as stored when it is re-sent (which can be
+// newer than the value in your mode change's own event), but a change of its value alone isn't announced. As at any
+// time, an event for a concurrent report of the same resource on another thread can arrive later, even after
+// device-configuration-completed.
 #define B_CORE_CLIENT_SIGNAL_NAME_DEVICE_REMOVED                 "device-removed"
 // signal handler args: BCoreDeviceRemovedEvent *event
 #define B_CORE_CLIENT_SIGNAL_NAME_ENDPOINT_REMOVED               "endpoint-removed"
@@ -204,6 +225,11 @@ BCoreInitializeParamsContainer *b_core_client_get_initialize_params(BCoreClient 
  *
  * Call @see b_core_client_stop() to stop the service.
  *
+ * Readiness can be reported from within this call, on this thread or on a subsystem's thread. If a handler of that
+ * status-changed event stops the client on this thread, this call returns FALSE. Stopping the client from a handler
+ * on another thread while this call is still running is not supported (see b_core_client_stop()); defer such a
+ * stop until this call has returned.
+ *
  * Returns: gboolean - TRUE if the service was started successfully.
  */
 gboolean b_core_client_start(BCoreClient *self);
@@ -213,6 +239,21 @@ gboolean b_core_client_start(BCoreClient *self);
  * @self: the BCoreClient instance.
  *
  * @brief Stop the BCoreClient. This will stop the service and its internal systems.
+ *
+ * Reconfigurations that have not started are cancelled. One that is already running is asked to stop (it fails unless
+ * it has already begun replacing the device's record), and this call then waits up to 120 seconds for it to finish
+ * (including delivery of its completion event) before stopping drivers and subsystems. It likewise waits, up to 120
+ * seconds, for a startup pass that is in progress, including delivery of its readiness event. These waits are in
+ * addition to the time the drivers and subsystems themselves take to stop. Calling this again after it has returned
+ * does nothing. Overlapping calls are not supported, nor is calling it from another thread while
+ * @see b_core_client_start() is still running.
+ *
+ * A reconfiguration is not waited for when this is called from a handler of an event it delivers on its own thread
+ * (for example a resource-updated sent from inside the driver's configuration of the device): the driver may then carry
+ * on while the service stops. Stop the client from your own thread rather than directly from a signal handler.
+ *
+ * A host that ends the process before this call returns does not lose the device being reconfigured: its
+ * reconfiguration is retried the next time the service starts.
  */
 void b_core_client_stop(BCoreClient *self);
 
@@ -363,6 +404,12 @@ gboolean b_core_client_add_matter_device(BCoreClient *self, guint64 nodeId, guin
  *
  * @brief Get all devices in the system.
  *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed. Events that arrive while you are still building your view from the result can be newer
+ * than it: apply them once the view is built (or handle both on one thread), or re-read the device when its
+ * device-configuration-completed arrives.
+ *
  * Returns: (element-type BCoreDevice) (transfer full): GList* - a list of devices in the system.
  */
 GList *b_core_client_get_devices(BCoreClient *self);
@@ -374,6 +421,8 @@ GList *b_core_client_get_devices(BCoreClient *self);
  *
  * @brief Get a device by its id.
  *
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
  * Returns: (transfer full): BCoreDevice* - the device with the given id, or NULL if not found.
  */
 BCoreDevice *b_core_client_get_device_by_id(BCoreClient *self, const gchar *id);
@@ -384,6 +433,12 @@ BCoreDevice *b_core_client_get_device_by_id(BCoreClient *self, const gchar *id);
  * @profile: the profile to search for.
  *
  * @brief Retrieve a list of device endpoints that provide the given profile.
+ *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed. Events that arrive while you are still building your view from the result can be newer
+ * than it: apply them once the view is built (or handle both on one thread), or re-read the device when its
+ * device-configuration-completed arrives.
  *
  * Returns: (element-type BCoreEndpoint) (transfer full): GList* - a list of BCoreEndpoints that
  * provide the given profile.
@@ -398,6 +453,8 @@ GList *b_core_client_get_endpoints_by_profile(BCoreClient *self, const gchar *pr
  *
  * @brief Retrieve an endpoint from the system by id.
  *
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
  * Returns: (transfer full): BCoreEndpoint* - the endpoint with the given id, or NULL if not found.
  */
 BCoreEndpoint *b_core_client_get_endpoint_by_id(BCoreClient *self, const gchar *deviceId, const gchar *endpointId);
@@ -408,6 +465,8 @@ BCoreEndpoint *b_core_client_get_endpoint_by_id(BCoreClient *self, const gchar *
  * @uri: the endpoint's uri
  *
  * @brief Retrieve an endpoint from the system by the endpoint's uri.
+ *
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
  *
  * Returns: (transfer full): BCoreEndpoint* - the endpoint with the given uri, or NULL if not found.
  */
@@ -433,6 +492,12 @@ guint8 b_core_client_change_zigbee_channel(BCoreClient *self, guint8 channel, gb
  *
  * @brief Get all devices in the system that are of the given device class.
  *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed. Events that arrive while you are still building your view from the result can be newer
+ * than it: apply them once the view is built (or handle both on one thread), or re-read the device when its
+ * device-configuration-completed arrives.
+ *
  * Returns: (element-type BCoreDevice) (transfer full): GList* - a list of devices in the system that are of
  * the given device class.
  */
@@ -444,6 +509,15 @@ GList *b_core_client_get_devices_by_device_class(BCoreClient *self, const gchar 
  * @uuid: the device id to remove.
  *
  * @brief Remove a device from the system by id.
+ *
+ * A reconfiguration of the device that has not started is cancelled. One that is already running is asked to stop
+ * (only a sleepy device's wait for its check-in honors that; if this removal fails, the request may still stop it, or
+ * a later check-in may clear it first), and is waited for, for up to 60 seconds, before the device is removed. Once
+ * the client has begun stopping, this returns FALSE without removing the device.
+ *
+ * The reconfiguration is not waited for when this is called from a handler of an event it delivers on its own thread
+ * (for example a resource-updated sent from inside the driver's configuration of the device): the driver may then carry
+ * on with the removed device. Remove devices from your own thread rather than directly from a signal handler.
  *
  * Returns: gboolean - TRUE if the device was removed successfully.
  */
@@ -503,6 +577,12 @@ gboolean b_core_client_reload_database(BCoreClient *self);
  *
  * @brief Get all devices within the given subsystem.
  *
+ * The returned objects are copies taken at the time of the call and are not updated afterwards. If you keep them,
+ * connect to the resource-updated and device-configuration-completed signals before calling, so changes made in
+ * between are not missed. Events that arrive while you are still building your view from the result can be newer
+ * than it: apply them once the view is built (or handle both on one thread), or re-read the device when its
+ * device-configuration-completed arrives.
+ *
  * Returns: (element-type BCoreDevice) (transfer full): GList* - a list of devices within the given subsystem.
  */
 GList *b_core_client_get_devices_by_subsystem(BCoreClient *self, const gchar *subsystem);
@@ -526,6 +606,8 @@ gchar *b_core_client_read_resource(BCoreClient *self, const gchar *uri, GError *
  *
  * @brief Get a device by its uri.
  *
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
+ *
  * Returns: (transfer full): BCoreDevice* - the device with the given uri, or NULL if not found.
  */
 BCoreDevice *b_core_client_get_device_by_uri(BCoreClient *self, const gchar *uri);
@@ -536,6 +618,8 @@ BCoreDevice *b_core_client_get_device_by_uri(BCoreClient *self, const gchar *uri
  * @uri: the URI of the resource.
  *
  * @brief Get resource by its uri.
+ *
+ * The returned object is a copy taken at the time of the call and is not updated afterwards.
  *
  * Returns: (transfer full): BCoreResource* - the resource with the given uri, or NULL if not found.
  */

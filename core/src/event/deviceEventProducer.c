@@ -785,13 +785,11 @@ void sendZigbeeRemoteCliCommandResponseReceivedEvent(const char *uuid, const cha
     g_signal_emit(service, signals[SIGNAL_ZIGBEE_REMOTE_CLI_COMMAND_RESPONSE_RECEIVED], 0, event);
 }
 
-void sendDeviceConfigureStartedEvent(const char *deviceClass, const char *uuid, bool forRecovery)
+static void SetDeviceConfigurationEventProperties(GObject *event,
+                                                  const char *deviceClass,
+                                                  const char *uuid,
+                                                  BCoreDiscoveryType discoveryType)
 {
-    g_autoptr(BCoreDeviceConfigurationStartedEvent) event =
-        b_core_device_configuration_started_event_new();
-    BCoreDiscoveryType discoveryType =
-        forRecovery ? B_CORE_DISCOVERY_TYPE_RECOVERY : B_CORE_DISCOVERY_TYPE_DISCOVERY;
-
     g_object_set(event,
                  B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES
                      [B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_DEVICE_CLASS],
@@ -803,6 +801,18 @@ void sendDeviceConfigureStartedEvent(const char *deviceClass, const char *uuid, 
                      [B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROP_SESSION_DISCOVERY_TYPE],
                  discoveryType,
                  NULL);
+}
+
+static BCoreDiscoveryType DiscoveryTypeForConfiguration(bool forRecovery)
+{
+    return forRecovery ? B_CORE_DISCOVERY_TYPE_RECOVERY : B_CORE_DISCOVERY_TYPE_DISCOVERY;
+}
+
+void sendDeviceConfigureStartedEvent(const char *deviceClass, const char *uuid, bool forRecovery)
+{
+    g_autoptr(BCoreDeviceConfigurationStartedEvent) event = b_core_device_configuration_started_event_new();
+    SetDeviceConfigurationEventProperties(
+        G_OBJECT(event), deviceClass, uuid, DiscoveryTypeForConfiguration(forRecovery));
 
     g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_STARTED], 0, event);
 }
@@ -811,20 +821,8 @@ void sendDeviceConfigureCompletedEvent(const char *deviceClass, const char *uuid
 {
     g_autoptr(BCoreDeviceConfigurationCompletedEvent) event =
         b_core_device_configuration_completed_event_new();
-    BCoreDiscoveryType discoveryType =
-        forRecovery ? B_CORE_DISCOVERY_TYPE_RECOVERY : B_CORE_DISCOVERY_TYPE_DISCOVERY;
-
-    g_object_set(event,
-                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES
-                     [B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_DEVICE_CLASS],
-                 deviceClass,
-                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES
-                     [B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_UUID],
-                 uuid,
-                 B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROPERTY_NAMES
-                     [B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROP_SESSION_DISCOVERY_TYPE],
-                 discoveryType,
-                 NULL);
+    SetDeviceConfigurationEventProperties(
+        G_OBJECT(event), deviceClass, uuid, DiscoveryTypeForConfiguration(forRecovery));
 
     g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_COMPLETED], 0, event);
 }
@@ -833,21 +831,29 @@ void sendDeviceConfigureFailedEvent(const char *deviceClass, const char *uuid, b
 {
     g_autoptr(BCoreDeviceConfigurationFailedEvent) event =
         b_core_device_configuration_failed_event_new();
-    BCoreDiscoveryType discoveryType =
-        forRecovery ? B_CORE_DISCOVERY_TYPE_RECOVERY : B_CORE_DISCOVERY_TYPE_DISCOVERY;
+    SetDeviceConfigurationEventProperties(
+        G_OBJECT(event), deviceClass, uuid, DiscoveryTypeForConfiguration(forRecovery));
 
-    g_object_set(event,
-                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES
-                     [B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_DEVICE_CLASS],
-                 deviceClass,
-                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES
-                     [B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_UUID],
-                 uuid,
-                 B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROPERTY_NAMES
-                     [B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROP_SESSION_DISCOVERY_TYPE],
-                 discoveryType,
-                 NULL);
+    g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_FAILED], 0, event);
+}
 
+void sendDeviceReconfigurationCompletedEvent(const char *deviceClass, const char *uuid)
+{
+    g_return_if_fail(deviceClass != NULL);
+    g_return_if_fail(uuid != NULL);
+
+    g_autoptr(BCoreDeviceConfigurationCompletedEvent) event = b_core_device_configuration_completed_event_new();
+    SetDeviceConfigurationEventProperties(G_OBJECT(event), deviceClass, uuid, B_CORE_DISCOVERY_TYPE_NONE);
+    g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_COMPLETED], 0, event);
+}
+
+void sendDeviceReconfigurationFailedEvent(const char *deviceClass, const char *uuid)
+{
+    g_return_if_fail(deviceClass != NULL);
+    g_return_if_fail(uuid != NULL);
+
+    g_autoptr(BCoreDeviceConfigurationFailedEvent) event = b_core_device_configuration_failed_event_new();
+    SetDeviceConfigurationEventProperties(G_OBJECT(event), deviceClass, uuid, B_CORE_DISCOVERY_TYPE_NONE);
     g_signal_emit(service, signals[SIGNAL_DEVICE_CONFIGURATION_FAILED], 0, event);
 }
 

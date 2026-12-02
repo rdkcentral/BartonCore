@@ -192,11 +192,14 @@ bool deviceServiceIsReadyForPairing(void);
 
 /**
  * device service is ready for devices operations or not
+ * Becomes true only after every device needing startup reconfiguration is flagged as pending, and false once shutdown
+ * begins.
  * @return true if device service is ready for device operation
  */
 bool deviceServiceIsReadyForDeviceOperation(void);
 /*
  * Checks if the device needs reconfiguration
+ * Reads the device's current record from the database.
  *
  * @param deviceUuid the uuid of device
  * @return true if reconfiguration is required for the device
@@ -207,6 +210,15 @@ bool deviceServiceDeviceNeedsReconfiguring(const char *deviceUuid);
  * Re-configures the device Asynchronously. Rediscovers all the
  * endpoints, clusters and attributes of device and updates the
  * device parameters in JSON database.
+ *
+ * reconfigurationCompleted is called only when a scheduled reconfiguration runs. It isn't called for a request that
+ * isn't scheduled (no device ID, no stored record, a reconfiguration of the device already pending, the service
+ * stopping, or a failure to schedule it), nor for a scheduled one that is cancelled before it starts (by a removal of
+ * the device or a stop). A reconfiguration that finds, when it starts, that the device's record is gone or the service
+ * has begun stopping (for example, a handler of its metadata-updated event removed the device or stopped the client)
+ * calls it with false without reconfiguring. A request made while the device is being removed is held until the removal
+ * ends: dropped if the removal succeeds, or if a reconfiguration of the device is pending then; otherwise made again.
+ * Requests held during one removal are merged, keeping the first callback given.
  *
  * @param deviceUuid the uuid of device to be reconfigured
  * @param delaySeconds the delay in seconds after which reconfiguration should be scheduled
@@ -241,7 +253,8 @@ bool deviceServiceWaitForReconfigure(const char *deviceUuid);
 bool deviceServiceSendReconfigurationSignal(const char *deviceUuid, bool shouldTerminate);
 
 /*
- * @return true if reconfiguration is pending for the device
+ * @return true if a reconfiguration of the device is scheduled or running. False once its work is done, including while
+ *         its completion event is being sent.
  */
 bool deviceServiceIsReconfigurationPending(const char *deviceUuid);
 

@@ -358,6 +358,13 @@ static bool printDeviceFunc(BCoreClient *client, gint argc, gchar **argv)
 
     g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, argv[0]);
 
+    if (device == NULL)
+    {
+        emitError("Device '%s' not found\n", argv[0]);
+
+        return false;
+    }
+
     printDeviceEntry(device);
 
     return true;
@@ -511,7 +518,7 @@ static bool readMetadataFunc(BCoreClient *client, gint argc, gchar **argv)
 {
     g_return_val_if_fail(argc == 1, false);
 
-    g_autoptr(GError) err;
+    g_autoptr(GError) err = NULL;
     g_autofree gchar *value = b_core_client_read_metadata(client, argv[0], &err);
 
     if (err == NULL)
@@ -720,6 +727,13 @@ static bool dumpDeviceFunc(BCoreClient *client, int argc, char **argv)
     bool rc = false;
 
     g_autoptr(BCoreDevice) device = b_core_client_get_device_by_id(client, argv[0]);
+
+    if (device == NULL)
+    {
+        emitError("Device '%s' not found\n", argv[0]);
+
+        return false;
+    }
 
     g_autofree gchar *deviceUri = NULL;
     g_autofree gchar *deviceId = NULL;
