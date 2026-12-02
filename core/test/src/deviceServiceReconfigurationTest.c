@@ -2773,7 +2773,7 @@ typedef struct
 {
     gint stop;
     gint lookups;
-    int misses;
+    gint misses;
 } ReaderState;
 
 static gpointer ReadDeviceUntilStopped(gpointer data)
@@ -2786,7 +2786,7 @@ static gpointer ReadDeviceUntilStopped(gpointer data)
 
         if (device == NULL || jsonDatabaseIsDeviceKnown("complete") == false)
         {
-            reader->misses++;
+            g_atomic_int_inc(&reader->misses);
         }
 
         deviceDestroy(device);
