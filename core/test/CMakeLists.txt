@@ -393,6 +393,29 @@ if (BCORE_MATTER)
     sbmd_add_real_driver_test(testSbmdCameraWebrtc ${CMAKE_CURRENT_SOURCE_DIR}/src/SbmdCameraWebrtcTest.cpp)
     sbmd_add_real_driver_test(testSbmdSeedHandler ${CMAKE_CURRENT_SOURCE_DIR}/src/SbmdSeedHandlerTest.cpp)
 
+    # Drives the real SpecBasedMatterDeviceDriver::InvokeSeedHandler, so it links the
+    # full library and replaces the device-service calls the seed path makes.
+    bcore_add_cpp_test(
+        NAME testSbmdSeedInvoke
+        SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/src/SbmdSeedInvokeTest.cpp
+        LIBS BartonCoreStatic ${BCORE_MATTER_LIB} ${OPENSSL_LINK_LIBRARIES} gmock
+        INCLUDES ${BARTON_PRIVATE_INCLUDES}
+                 ${PROJECT_SOURCE_DIR}/api/c/public
+                 ${CMAKE_BINARY_DIR}/matter-install/include/matter
+                 ${PROJECT_SOURCE_DIR}/core
+    )
+
+    if (TARGET testSbmdSeedInvoke)
+        target_compile_definitions(testSbmdSeedInvoke PRIVATE -DSBMD_SPEC_DIR="${CMAKE_SOURCE_DIR}/core/deviceDrivers/matter/sbmd/specs/")
+        target_link_options(testSbmdSeedInvoke PRIVATE
+            -Wl,--wrap=deviceServiceGetResourceById
+            -Wl,--wrap=deviceServiceGetMetadata
+            -Wl,--wrap=updateResource
+            -Wl,--wrap=setMetadata
+            -Wl,--wrap=deviceServiceSetMetadata
+        )
+    endif()
+
     # SBMD observability tests — only meaningful with the in-memory backend.
     if (BCORE_OBSERVABILITY_BACKEND STREQUAL "memory")
         bcore_add_cpp_test(

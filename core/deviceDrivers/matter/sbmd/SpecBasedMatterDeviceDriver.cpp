@@ -585,9 +585,10 @@ bool SpecBasedMatterDeviceDriver::DoRegisterDriverResources(icDevice *device)
 
     icDebug("Registering resources for device %s", device->uuid);
 
-    // Resolve the MatterDevice so seed handlers can prefetch declared supplements from the
-    // attribute cache. Without it InvokeSeedHandler skips the prefetch and a seed that reads
-    // a declared supplement receives null (see the supplement contract in AddSupplements).
+    // Resolve the MatterDevice so seed handlers can prefetch declared attribute supplements
+    // from the attribute cache. Without it InvokeSeedHandler delivers attribute supplements as
+    // null; resource, persistent, and transient supplements are still prefetched (see the
+    // supplement contract in AddSupplements).
     auto matterDevice = GetDevice(device->uuid);
 
     if (matterDevice == nullptr)
@@ -742,11 +743,12 @@ std::string SpecBasedMatterDeviceDriver::InvokeSeedHandler(const std::string &de
     hctx.endpointId = endpointId;
 
     // Resolve declared supplements up front (device-service I/O) so the JS mutex is held
-    // only around the JS work below. Resource/persistent/transient supplements query
-    // device-service storage (not the live device), so they are prefetched even when the
-    // MatterDevice is unavailable (e.g. removed concurrently mid-synchronize). This lets a
-    // re-seed preserve an existing resource value via supplements.resources instead of
-    // clobbering it with the commission default. Only attribute supplements need the device.
+    // only around the JS work below. Resource and persistent supplements query device-service
+    // storage and transient supplements the driver's in-memory store (not the live device), so
+    // they are prefetched even when the MatterDevice is unavailable (e.g. removed concurrently
+    // mid-synchronize). This lets a re-seed preserve an existing resource value via
+    // supplements.resources instead of clobbering it with the commission default. Only
+    // attribute supplements need the device.
     FetchedSupplements supplements;
     AttributeSupplementFetcher attrFetcher;
 

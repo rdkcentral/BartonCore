@@ -156,11 +156,13 @@ namespace barton
         /**
          * Invoke a seed handler for a resource. Returns the seed value or empty string.
          *
-         * @param device Optional. When non-null, used to prefetch the resource's declared
-         *               supplements from the attribute cache before the handler runs. When
-         *               null, the prefetch is skipped and any declared supplements are
-         *               delivered as null (see the supplement contract in
-         *               SbmdHandlerInvoker::AddSupplements).
+         * @param device Optional. When non-null, attribute supplements are prefetched from
+         *               its attribute cache before the handler runs. When null, attribute
+         *               supplements are delivered as null, but resource and persistent
+         *               supplements are still prefetched from device-service storage and
+         *               transient supplements from the driver's in-memory store, so a re-seed
+         *               can preserve an existing resource value (see the supplement contract
+         *               in SbmdHandlerInvoker::AddSupplements).
          */
         std::string InvokeSeedHandler(const std::string &deviceId,
                                       const std::string &endpointId,
