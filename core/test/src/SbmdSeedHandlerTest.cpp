@@ -61,32 +61,32 @@ namespace
     class SbmdSeedHandlerTest : public SbmdDriverTestBase
     {
     protected:
-        static std::unique_ptr<SbmdDriver> s_doorLock;
-        static std::unique_ptr<SbmdDriver> s_contact;
-        static std::unique_ptr<SbmdDriver> s_waterLeak;
+        static std::unique_ptr<SbmdDriver> doorLock;
+        static std::unique_ptr<SbmdDriver> contact;
+        static std::unique_ptr<SbmdDriver> waterLeak;
 
         static void SetUpTestSuite()
         {
             InitRuntime();
-            s_doorLock = LoadShippedSpec("door-lock.sbmd.js");
-            s_contact = LoadShippedSpec("contact-sensor.sbmd.js");
-            s_waterLeak = LoadShippedSpec("water-leak-detector.sbmd.js");
+            doorLock = loadShippedSpec("door-lock.sbmd.js");
+            contact = loadShippedSpec("contact-sensor.sbmd.js");
+            waterLeak = loadShippedSpec("water-leak-detector.sbmd.js");
         }
 
         static void TearDownTestSuite()
         {
-            UnloadShippedSpec(s_doorLock);
-            UnloadShippedSpec(s_contact);
-            UnloadShippedSpec(s_waterLeak);
+            unloadShippedSpec(doorLock);
+            unloadShippedSpec(contact);
+            unloadShippedSpec(waterLeak);
             ShutdownRuntime();
         }
 
         void SetUp() override
         {
             SbmdDriverTestBase::SetUp();
-            ASSERT_NE(s_doorLock, nullptr) << "door-lock.sbmd.js failed to load";
-            ASSERT_NE(s_contact, nullptr) << "contact-sensor.sbmd.js failed to load";
-            ASSERT_NE(s_waterLeak, nullptr) << "water-leak-detector.sbmd.js failed to load";
+            ASSERT_NE(doorLock, nullptr) << "door-lock.sbmd.js failed to load";
+            ASSERT_NE(contact, nullptr) << "contact-sensor.sbmd.js failed to load";
+            ASSERT_NE(waterLeak, nullptr) << "water-leak-detector.sbmd.js failed to load";
         }
 
         // Invoke a resource's production seed handler through the real arg-building
@@ -103,7 +103,7 @@ namespace
             std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
             auto *ctx = Ctx();
 
-            const SbmdResource *resource = FindShippedResource(driver, endpointId, resourceId);
+            const SbmdResource *resource = findShippedResource(driver, endpointId, resourceId);
 
             if (resource == nullptr || !resource->seed.has_value())
             {
@@ -152,9 +152,9 @@ namespace
         }
     };
 
-    std::unique_ptr<SbmdDriver> SbmdSeedHandlerTest::s_doorLock;
-    std::unique_ptr<SbmdDriver> SbmdSeedHandlerTest::s_contact;
-    std::unique_ptr<SbmdDriver> SbmdSeedHandlerTest::s_waterLeak;
+    std::unique_ptr<SbmdDriver> SbmdSeedHandlerTest::doorLock;
+    std::unique_ptr<SbmdDriver> SbmdSeedHandlerTest::contact;
+    std::unique_ptr<SbmdDriver> SbmdSeedHandlerTest::waterLeak;
 
     // ------------------------------------------------------------------------
     // Door lock `locked` seed
@@ -163,40 +163,40 @@ namespace
     TEST_F(SbmdSeedHandlerTest, DoorLockPreservesLockedWhenLockStateUnavailable)
     {
         // Cold cache on a re-seed must not report a physically locked door as unlocked.
-        EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", "locked", "lockState", std::nullopt, "1/locked", "true"), "true");
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::nullopt, "1/locked", "true"), "true");
     }
 
     TEST_F(SbmdSeedHandlerTest, DoorLockDefaultsUnlockedAtCommission)
     {
-        EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", "locked", "lockState", std::nullopt, "1/locked", std::nullopt),
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::nullopt, "1/locked", std::nullopt),
                   "false");
     }
 
     TEST_F(SbmdSeedHandlerTest, DoorLockUnlockedAttributeOverridesExistingLocked)
     {
         // LockState present (Unlocked = 2; TLV bytes 0x04 0x02) wins over existing "true".
-        EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", "locked", "lockState", std::string("BAI="), "1/locked", "true"),
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAI="), "1/locked", "true"),
                   "false");
     }
 
     TEST_F(SbmdSeedHandlerTest, DoorLockLockedAttributeOverridesExistingUnlocked)
     {
         // LockState present (Locked = 1; TLV bytes 0x04 0x01) wins over existing "false".
-        EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", "locked", "lockState", std::string("BAE="), "1/locked", "false"),
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAE="), "1/locked", "false"),
                   "true");
     }
 
     TEST_F(SbmdSeedHandlerTest, DoorLockNotFullyLockedMapsToUnlocked)
     {
         // LockState NotFullyLocked (0; TLV bytes 0x04 0x00) maps to "false".
-        EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", "locked", "lockState", std::string("BAA="), "1/locked", "true"),
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAA="), "1/locked", "true"),
                   "false");
     }
 
     TEST_F(SbmdSeedHandlerTest, DoorLockUnlatchedMapsToUnlocked)
     {
         // LockState Unlatched (3; TLV bytes 0x04 0x03) maps to "false".
-        EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", "locked", "lockState", std::string("BAM="), "1/locked", "true"),
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAM="), "1/locked", "true"),
                   "false");
     }
 
@@ -211,8 +211,7 @@ namespace
         for (const std::string resourceId : {"jammed", "tampered", "invalidCodeEntryLimit"})
         {
             SCOPED_TRACE(resourceId);
-            EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", resourceId, "", std::nullopt, "1/" + resourceId, "true"),
-                      "true");
+            EXPECT_EQ(SeedUpdateValue(*doorLock, "1", resourceId, "", std::nullopt, "1/" + resourceId, "true"), "true");
         }
     }
 
@@ -221,7 +220,7 @@ namespace
         for (const std::string resourceId : {"jammed", "tampered", "invalidCodeEntryLimit"})
         {
             SCOPED_TRACE(resourceId);
-            EXPECT_EQ(SeedUpdateValue(*s_doorLock, "1", resourceId, "", std::nullopt, "1/" + resourceId, std::nullopt),
+            EXPECT_EQ(SeedUpdateValue(*doorLock, "1", resourceId, "", std::nullopt, "1/" + resourceId, std::nullopt),
                       "false");
         }
     }
@@ -232,20 +231,19 @@ namespace
 
     TEST_F(SbmdSeedHandlerTest, ContactPreservesFaultedWhenStateValueUnavailable)
     {
-        EXPECT_EQ(SeedUpdateValue(*s_contact, "1", "faulted", "stateValue", std::nullopt, "1/faulted", "false"),
-                  "false");
+        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::nullopt, "1/faulted", "false"), "false");
     }
 
     TEST_F(SbmdSeedHandlerTest, ContactFailsSafeToFaultedAtCommission)
     {
-        EXPECT_EQ(SeedUpdateValue(*s_contact, "1", "faulted", "stateValue", std::nullopt, "1/faulted", std::nullopt),
+        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::nullopt, "1/faulted", std::nullopt),
                   "true");
     }
 
     TEST_F(SbmdSeedHandlerTest, ContactStateValuePresentOverridesExisting)
     {
         // StateValue closed (true; TLV byte 0x09) maps to not-faulted, overriding existing "true".
-        EXPECT_EQ(SeedUpdateValue(*s_contact, "1", "faulted", "stateValue", std::string("CQ=="), "1/faulted", "true"),
+        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::string("CQ=="), "1/faulted", "true"),
                   "false");
     }
 
@@ -255,21 +253,19 @@ namespace
 
     TEST_F(SbmdSeedHandlerTest, WaterLeakPreservesFaultedWhenStateValueUnavailable)
     {
-        EXPECT_EQ(SeedUpdateValue(*s_waterLeak, "1", "faulted", "stateValue", std::nullopt, "1/faulted", "true"),
-                  "true");
+        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::nullopt, "1/faulted", "true"), "true");
     }
 
     TEST_F(SbmdSeedHandlerTest, WaterLeakDefaultsNotFaultedAtCommission)
     {
-        EXPECT_EQ(SeedUpdateValue(*s_waterLeak, "1", "faulted", "stateValue", std::nullopt, "1/faulted", std::nullopt),
+        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::nullopt, "1/faulted", std::nullopt),
                   "false");
     }
 
     TEST_F(SbmdSeedHandlerTest, WaterLeakStateValuePresentOverridesExisting)
     {
         // StateValue water-present (true; TLV byte 0x09) maps to faulted, overriding existing "false".
-        EXPECT_EQ(
-            SeedUpdateValue(*s_waterLeak, "1", "faulted", "stateValue", std::string("CQ=="), "1/faulted", "false"),
-            "true");
+        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::string("CQ=="), "1/faulted", "false"),
+                  "true");
     }
 } // namespace

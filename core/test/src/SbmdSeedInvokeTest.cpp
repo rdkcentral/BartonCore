@@ -144,9 +144,9 @@ namespace
     class SbmdSeedInvokeTest : public ::testing::Test
     {
     protected:
-        static std::unique_ptr<SbmdDriver> s_doorLock;
-        static std::unique_ptr<SbmdDriver> s_contact;
-        static std::unique_ptr<SbmdDriver> s_waterLeak;
+        static std::unique_ptr<SbmdDriver> doorLock;
+        static std::unique_ptr<SbmdDriver> contact;
+        static std::unique_ptr<SbmdDriver> waterLeak;
 
         static void SetUpTestSuite()
         {
@@ -156,24 +156,24 @@ namespace
             ASSERT_TRUE(SbmdBundleLoader::LoadBundle(ctx));
             ASSERT_TRUE(SbmdLoader::InjectCaptureFunction(ctx));
 
-            s_doorLock = LoadShippedSpec("door-lock.sbmd.js");
-            s_contact = LoadShippedSpec("contact-sensor.sbmd.js");
-            s_waterLeak = LoadShippedSpec("water-leak-detector.sbmd.js");
+            doorLock = loadShippedSpec("door-lock.sbmd.js");
+            contact = loadShippedSpec("contact-sensor.sbmd.js");
+            waterLeak = loadShippedSpec("water-leak-detector.sbmd.js");
         }
 
         static void TearDownTestSuite()
         {
-            UnloadShippedSpec(s_doorLock);
-            UnloadShippedSpec(s_contact);
-            UnloadShippedSpec(s_waterLeak);
+            unloadShippedSpec(doorLock);
+            unloadShippedSpec(contact);
+            unloadShippedSpec(waterLeak);
             MQuickJsRuntime::Instance().Shutdown();
         }
 
         void SetUp() override
         {
-            ASSERT_NE(s_doorLock, nullptr) << "door-lock.sbmd.js failed to load";
-            ASSERT_NE(s_contact, nullptr) << "contact-sensor.sbmd.js failed to load";
-            ASSERT_NE(s_waterLeak, nullptr) << "water-leak-detector.sbmd.js failed to load";
+            ASSERT_NE(doorLock, nullptr) << "door-lock.sbmd.js failed to load";
+            ASSERT_NE(contact, nullptr) << "contact-sensor.sbmd.js failed to load";
+            ASSERT_NE(waterLeak, nullptr) << "water-leak-detector.sbmd.js failed to load";
 
             g_storedResources.clear();
             g_resourceLookups.clear();
@@ -192,7 +192,7 @@ namespace
                 g_storedResources["1/" + resourceId] = *storedValue;
             }
 
-            const SbmdResource *resource = FindShippedResource(driver, "1", resourceId);
+            const SbmdResource *resource = findShippedResource(driver, "1", resourceId);
 
             if (resource == nullptr || !resource->seed.has_value())
             {
@@ -206,48 +206,48 @@ namespace
         }
     };
 
-    std::unique_ptr<SbmdDriver> SbmdSeedInvokeTest::s_doorLock;
-    std::unique_ptr<SbmdDriver> SbmdSeedInvokeTest::s_contact;
-    std::unique_ptr<SbmdDriver> SbmdSeedInvokeTest::s_waterLeak;
+    std::unique_ptr<SbmdDriver> SbmdSeedInvokeTest::doorLock;
+    std::unique_ptr<SbmdDriver> SbmdSeedInvokeTest::contact;
+    std::unique_ptr<SbmdDriver> SbmdSeedInvokeTest::waterLeak;
 
     TEST_F(SbmdSeedInvokeTest, DoorLockWithoutDevicePreservesLocked)
     {
-        EXPECT_EQ(SeedWithoutDevice(*s_doorLock, "locked", "true"), "true");
+        EXPECT_EQ(SeedWithoutDevice(*doorLock, "locked", "true"), "true");
         EXPECT_EQ(g_resourceLookups, std::vector<std::string> {"1/locked"});
         EXPECT_EQ(g_updatedValues, std::vector<std::string> {"true"});
     }
 
     TEST_F(SbmdSeedInvokeTest, DoorLockWithoutDeviceDefaultsUnlockedAtCommission)
     {
-        EXPECT_EQ(SeedWithoutDevice(*s_doorLock, "locked", std::nullopt), "false");
+        EXPECT_EQ(SeedWithoutDevice(*doorLock, "locked", std::nullopt), "false");
         EXPECT_EQ(g_resourceLookups, std::vector<std::string> {"1/locked"});
         EXPECT_EQ(g_updatedValues, std::vector<std::string> {"false"});
     }
 
     TEST_F(SbmdSeedInvokeTest, ContactSensorWithoutDevicePreservesNotFaulted)
     {
-        EXPECT_EQ(SeedWithoutDevice(*s_contact, "faulted", "false"), "false");
+        EXPECT_EQ(SeedWithoutDevice(*contact, "faulted", "false"), "false");
         EXPECT_EQ(g_resourceLookups, std::vector<std::string> {"1/faulted"});
         EXPECT_EQ(g_updatedValues, std::vector<std::string> {"false"});
     }
 
     TEST_F(SbmdSeedInvokeTest, ContactSensorWithoutDeviceFailsSafeToFaultedAtCommission)
     {
-        EXPECT_EQ(SeedWithoutDevice(*s_contact, "faulted", std::nullopt), "true");
+        EXPECT_EQ(SeedWithoutDevice(*contact, "faulted", std::nullopt), "true");
         EXPECT_EQ(g_resourceLookups, std::vector<std::string> {"1/faulted"});
         EXPECT_EQ(g_updatedValues, std::vector<std::string> {"true"});
     }
 
     TEST_F(SbmdSeedInvokeTest, WaterLeakWithoutDevicePreservesFaulted)
     {
-        EXPECT_EQ(SeedWithoutDevice(*s_waterLeak, "faulted", "true"), "true");
+        EXPECT_EQ(SeedWithoutDevice(*waterLeak, "faulted", "true"), "true");
         EXPECT_EQ(g_resourceLookups, std::vector<std::string> {"1/faulted"});
         EXPECT_EQ(g_updatedValues, std::vector<std::string> {"true"});
     }
 
     TEST_F(SbmdSeedInvokeTest, WaterLeakWithoutDeviceDefaultsNotFaultedAtCommission)
     {
-        EXPECT_EQ(SeedWithoutDevice(*s_waterLeak, "faulted", std::nullopt), "false");
+        EXPECT_EQ(SeedWithoutDevice(*waterLeak, "faulted", std::nullopt), "false");
         EXPECT_EQ(g_resourceLookups, std::vector<std::string> {"1/faulted"});
         EXPECT_EQ(g_updatedValues, std::vector<std::string> {"false"});
     }

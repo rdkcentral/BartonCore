@@ -49,7 +49,7 @@ namespace barton::test
      * Load and activate the shipped spec SBMD_SPEC_DIR/filename. Records a test
      * failure and returns nullptr if it cannot be read, parsed, or activated.
      */
-    inline std::unique_ptr<SbmdDriver> LoadShippedSpec(const char *filename)
+    inline std::unique_ptr<SbmdDriver> loadShippedSpec(const char *filename)
     {
         auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
         std::string path = std::string(SBMD_SPEC_DIR) + filename;
@@ -100,9 +100,9 @@ namespace barton::test
     }
 
     /**
-     * Deactivate and destroy a driver from LoadShippedSpec. Safe on nullptr.
+     * Deactivate and destroy a driver from loadShippedSpec. Safe on nullptr.
      */
-    inline void UnloadShippedSpec(std::unique_ptr<SbmdDriver> &driver)
+    inline void unloadShippedSpec(std::unique_ptr<SbmdDriver> &driver)
     {
         if (!driver)
         {
@@ -123,7 +123,7 @@ namespace barton::test
      * Find a resource by endpoint and resource ID in a loaded driver's registration.
      */
     inline const SbmdResource *
-    FindShippedResource(const SbmdDriver &driver, const std::string &endpointId, const std::string &resourceId)
+    findShippedResource(const SbmdDriver &driver, const std::string &endpointId, const std::string &resourceId)
     {
         for (const auto &ep : driver.GetRegistration().endpoints)
         {
