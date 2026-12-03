@@ -198,7 +198,8 @@ Each resource has a mode, which is a bit mask of the following flags (defined in
 | LAZY_SAVE_NEXT | 64 | Non-critical; saved on the next save operation |
 | SENSITIVE | 128 | Not stored in clear text (user names, passwords, etc.) |
 
-Resources also have a caching policy of either NEVER (1) or ALWAYS (2). Resource types are strings
+Resources also have a caching policy of either NEVER or ALWAYS. The public API enum uses 1 and 2,
+while the database stores the internal values 0 (NEVER) and 1 (ALWAYS). Resource types are strings
 such as `com.icontrol.boolean` and are defined in `api/c/public/private/resourceTypes.h`.
 
 Most resources will emit events when they change. Clients receive these through the
@@ -232,9 +233,7 @@ Matter support is provided by the Matter Subsystem, which is responsible for:
 * Device communication health monitoring
 * Runtime property interface for easy and flexible storage options
 * Running the Matter SDK event loop
-* OTA Provider for device firmware updates based on Device Descriptor List entries (enabled with
-  `BCORE_MATTER_ENABLE_OTA_PROVIDER`)
-* DCL retrieval (TBD)
+* DCL retrieval and OTA firmware updates (TBD)
 
 ## Zigbee
 
@@ -277,7 +276,7 @@ Protocol and driver support is selected at build time with CMake options (see
 | `BCORE_THREAD` | ON | Thread Subsystem |
 | `BCORE_PHILIPS_HUE` | OFF | Philips Hue driver |
 | `BCORE_ONVIF` | OFF | ONVIF camera driver |
-| `BCORE_MATTER_ENABLE_OTA_PROVIDER` | OFF | Matter OTA Provider |
+| `BCORE_MATTER_ENABLE_OTA_PROVIDER` | OFF | Experimental Matter OTA Provider (not yet functional) |
 | `BCORE_GEN_GIR` | OFF | GObject Introspection data generation |
 
 # Device Drivers
@@ -308,17 +307,15 @@ sequenceDiagram
     participant Client
     participant DS as Device Service
     participant SS as Subsystem
-    participant DDM as Device Driver Manager
     participant DD as Device Driver
     participant DB as Database
 
     Client->>DS: Start discovery (device classes)
     DS-->>Client: discovery-started
-    SS->>DS: Device discovered (details)
+    SS->>DD: Device discovered (details)
+    DD->>DD: Claim device
+    DD->>DS: Device found (claiming driver)
     DS-->>Client: device-discovered
-    DS->>DDM: Find driver for device
-    DDM->>DD: Claim device?
-    DD-->>DDM: Claimed
     DS-->>Client: device-configuration-started
     DD->>SS: Configure device
     DS-->>Client: device-configuration-completed
@@ -393,8 +390,10 @@ Matter stack expects a Bluez API over dbus on Linux.
 
 Devices that are allowed to be commissioned can be controlled through an 'allow list' which
 consists of Device Descriptors for each allowed device. The DDL is primarily used for Zigbee
-devices, but the format also supports camera, Philips Hue, and Matter descriptors (Matter
-descriptors are matched by `vendorId` and `productId`). The list is published to a content server
+devices, but the format also supports camera, Philips Hue, and Matter descriptors. Descriptors are
+located by manufacturer, model, hardware version, and firmware version; Matter descriptors may also
+carry `vendorId` and `productId`, which are used for OTA eligibility checks after a descriptor has
+been found. The list is published to a content server
 and its URL is provided to Barton through properties. Barton downloads the list (and the optional
 deny list) over HTTPS, retrying with backoff on failure, and tracks the current URL and MD5 of each
 list in its system properties.
@@ -443,8 +442,15 @@ may also specify a `minSupportedFirmwareVersion` and, within `latestFirmware`, a
 
 ## Restricting Which Devices are Allowed
 
-Only devices matching a Device Descriptor in the allow list are accepted. Specific devices can be
-rejected by including them in the deny list. The following system properties alter this behavior:
+Devices handled by drivers that participate in descriptor checks (most Zigbee drivers) are only
+accepted if they match a Device Descriptor in the allow list. Drivers marked `neverReject` accept
+devices without a matching descriptor even when `deviceDescriptorBypass` is false. This currently
+includes the Matter and ONVIF drivers, as well as the Zigbee presence, occupancy, and window
+covering drivers, so the DDL cannot be relied upon to block commissioning of those devices.
+
+The deny list contains Device Descriptor UUIDs; matching descriptors are removed from the allow list
+when it is parsed. It does not block individual devices. The following system properties also alter
+this behavior:
 
 * `deviceDescriptorBypass` — when "true", devices are allowed without a matching Device Descriptor
 * `ZIGBEE_REJECT_UNKNOWN_DEVICES` — when "true", Zigbee devices that are not paired with Barton
@@ -452,7 +458,8 @@ rejected by including them in the deny list. The following system properties alt
 
 # Firmware Management
 
-Device firmware upgrades are driven by the `latestFirmware` entries in the Device Descriptor List.
+Zigbee device firmware upgrades are driven by the `latestFirmware` entries in the Device Descriptor
+List.
 
 ## Zigbee
 Most Zigbee devices are compliant with the Over the Air Upgrade cluster's
@@ -464,8 +471,7 @@ available for a device, the Device Descriptor List (aka allowlist) is
 updated with the new firmware version number and filename.  When this updated
 list is published and provided to Barton it is scanned for descriptors
 matching paired devices.  If a paired device needs an upgrade its file is
-downloaded from the content server into `zigbeeFirmware/ota` (or
-`zigbeeFirmware/legacy`) under the firmware directory.  This upgrade mechanism is
+downloaded from the content server into `zigbeeFirmware/ota` under the firmware directory.  This upgrade mechanism is
 "pulled" from the device through image block requests made to the Zigbee stack.
 The process starts when the device sends a "query next image" request which
 contains its current firmware version.  The response will indicate if
@@ -506,9 +512,10 @@ has a new firmware image available.
 
 ## Matter
 
-When built with `BCORE_MATTER_ENABLE_OTA_PROVIDER`, Barton acts as a Matter OTA Provider. When a
-device queries for an update, the image URL is built from the `deviceFirmwareBaseUrl` property and
-the `latestFirmware` filename in the matching Device Descriptor.
+Matter firmware updates are not yet functional. Barton contains an experimental OTA Provider
+(enabled with `BCORE_MATTER_ENABLE_OTA_PROVIDER`), but serving firmware to Matter devices requires
+integration with the public DCL service to locate and download the latest production firmware for
+each device, which is not yet implemented (TBD).
 
 # Device Connectivity Monitoring
 Barton has a component that is responsible for detecting communication
@@ -520,7 +527,9 @@ event that can be handled by project specific business logic.
 
 The watchdog tracks the amount of time since the last successful message to or
 from the device.  By default the watchdog will report communication failure
-after 56 minutes without any successful communication, for all device types.
+after 56 minutes without any successful communication. Drivers that implement their own
+communication failure handling (`customCommFail`) are not registered with the watchdog; the ONVIF
+camera driver currently uses this and performs no communication failure monitoring.
 For Zigbee devices this allows for two missed checkin intervals, which are
 configured for 27 minutes.
 
@@ -710,7 +719,7 @@ example of a Zigbee sensor's database file contents.
             "id":   "resetToFactoryDefaults",
             "uri":  "/000d6f000f2081e7/r/resetToFactoryDefaults",
             "mode": 4,
-            "cachingPolicy":    1,
+            "cachingPolicy":    0,
             "dateOfLastSyncMillis": 0,
             "type": "com.icontrol.resetToFactoryOperation"
         },
