@@ -391,9 +391,9 @@ Matter stack expects a Bluez API over dbus on Linux.
 Devices that are allowed to be commissioned can be controlled through an 'allow list' which
 consists of Device Descriptors for each allowed device. The DDL is primarily used for Zigbee
 devices, but the format also supports camera, Philips Hue, and Matter descriptors. Descriptors are
-located by manufacturer, model, hardware version, and firmware version; Matter descriptors may also
-carry `vendorId` and `productId`, which are used for OTA eligibility checks after a descriptor has
-been found. The list is published to a content server
+located by manufacturer, model, hardware version, and firmware version. Matter descriptors must also
+contain a `<matter>` block with both `vendorId` and `productId`, otherwise the descriptor is
+rejected; these IDs are also used for OTA eligibility checks after a descriptor has been found. The list is published to a content server
 and its URL is provided to Barton through properties. Barton downloads the list (and the optional
 deny list) over HTTPS, retrying with backoff on failure, and tracks the current URL and MD5 of each
 list in its system properties.
@@ -513,9 +513,11 @@ has a new firmware image available.
 ## Matter
 
 Matter firmware updates are not yet functional. Barton contains an experimental OTA Provider
-(enabled with `BCORE_MATTER_ENABLE_OTA_PROVIDER`), but serving firmware to Matter devices requires
-integration with the public DCL service to locate and download the latest production firmware for
-each device, which is not yet implemented (TBD).
+(enabled with `BCORE_MATTER_ENABLE_OTA_PROVIDER`) which selects firmware from Device Descriptors and
+the `deviceFirmwareBaseUrl` property, however the provider is not currently registered with the
+Matter SDK, so OTA requests are never serviced. Separately, sourcing production firmware for Matter
+devices will require integration with the public DCL service to locate and download the latest
+firmware for each device, which is not yet implemented (TBD).
 
 # Device Connectivity Monitoring
 Barton has a component that is responsible for detecting communication
