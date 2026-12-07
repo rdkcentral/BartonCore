@@ -56,7 +56,6 @@ Histogram bucket reference (15 bounds from observabilityMemory.c → 16 buckets)
 """
 
 import json
-import os
 from pathlib import Path
 
 # Upper bounds for each bucket as defined in observabilityMemory.c.
@@ -80,13 +79,10 @@ _DEFAULT_SCRIPT_TIMEOUT_MS = 5000
 def script_timeout_ms():
     """The handler watchdog (BCORE_SBMD_SCRIPT_TIMEOUT_MS) of the build under test.
 
-    SBMD_SCRIPT_TIMEOUT_MS overrides it (also honored by the report writer);
-    otherwise it is read from build/CMakeCache.txt, falling back to the CMake
-    default when the cache is absent or does not set it."""
-    override = os.environ.get("SBMD_SCRIPT_TIMEOUT_MS")
-    if override:
-        return int(override)
-
+    The runtime compiles this value in, so it is read only from
+    build/CMakeCache.txt (falling back to the CMake default when the cache is
+    absent or does not set it); there is deliberately no environment override
+    that could disagree with the binary."""
     try:
         for line in _CMAKE_CACHE.read_text(encoding="utf-8", errors="replace").splitlines():
             name, sep, value = line.partition("=")

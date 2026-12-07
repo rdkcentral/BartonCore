@@ -212,8 +212,8 @@ ARENA_BYTES = 1_048_576          # configured mquickjs arena (BCORE_MQUICKJS_MEM
                                  # fallback only — _arena_bytes() prefers the sibling
                                  # sbmd.js.heap.arena_bytes metric when a scenario collected it
 SCRIPT_TIMEOUT_MS = script_timeout_ms()
-                                 # BCORE_SBMD_SCRIPT_TIMEOUT_MS (handler watchdog) of the build;
-                                 # SBMD_SCRIPT_TIMEOUT_MS overrides it
+                                 # BCORE_SBMD_SCRIPT_TIMEOUT_MS (handler watchdog), read from
+                                 # the build's CMake cache
 MAX_DEFERRAL_DEPTH = 10          # SbmdDeferredExecutor re-arm circuit-breaker
 
 # Per-call transient allocation is graded per (driver, op_type) series against an
