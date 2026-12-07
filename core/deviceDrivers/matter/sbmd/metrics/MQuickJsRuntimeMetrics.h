@@ -93,19 +93,22 @@ namespace barton
         void RecordArenaSize(int64_t bytes);
 
         /**
-         * Forget the GC-cycle baselines used for sbmd.js.gc.alloc_churn_bytes, so
-         * the first GC in a new JS context has no prior baseline and records no
-         * churn. Call before installing the GC callback on a new context.
+         * Forget per-context heap state before a new JS context starts: the
+         * sbmd.js.heap.peak_bytes high-water mark (republished by the next heap
+         * snapshot) and the GC-cycle baselines used for sbmd.js.gc.alloc_churn_bytes,
+         * so the first GC in the new context records no churn. Call before
+         * installing the GC callback and taking the initial snapshot.
          */
-        void ResetGcBaselines();
+        void ResetForNewContext();
 
         /** Record a JS mutex wait duration in milliseconds. */
         void RecordMutexWait(double ms);
 
         /**
          * Record a JS exception event.
-         * @param phase  "init" (bundle/polyfill load), "loading" (per-driver eval),
-         *               or "invocation" (runtime handler exception)
+         * @param phase  "init" (bundle/polyfill load) or "loading" (per-driver eval).
+         *               Handler-invocation failures are counted only by
+         *               sbmd.handler.outcome, never here.
          * @param driver Filename stem of the affected driver, or nullptr to omit
          *               the "driver" attribute from the event
          */
@@ -179,7 +182,7 @@ namespace barton
 
         void RecordArenaSize(int64_t) {}
 
-        void ResetGcBaselines() {}
+        void ResetForNewContext() {}
 
         void RecordMutexWait(double) {}
 

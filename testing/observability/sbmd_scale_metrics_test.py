@@ -61,6 +61,7 @@ from testing.helpers.sbmd_metrics_helpers import (
     gc_count,
     gc_instrumented,
     get_metrics,
+    script_timeout_ms,
 )
 from testing.helpers.sbmd_report_writer import collect, emit_report, emit_timeseries
 from testing.mocks.devices.matter.matter_deferred_cmd_test_device import (
@@ -366,7 +367,7 @@ def test_retained_memory_vs_device_count(default_environment):
 
 # Handler watchdog (BCORE_SBMD_SCRIPT_TIMEOUT_MS); handler/deferred durations must
 # stay far below it.
-_SCRIPT_TIMEOUT_MS = 5000
+_SCRIPT_TIMEOUT_MS = script_timeout_ms()
 
 # Generous per-GC pause ceiling.  Prod (DEBUG_GC off) GC pauses are sub-ms; this
 # only catches a pathological stall.
@@ -450,6 +451,17 @@ def _sideband_op(instance, operation, base, driver_stem):
     return op, attrs, "min"
 
 
+def _success_by_series(metrics):
+    """Successful handler invocations per (driver, op_type) series."""
+    counts = {}
+    for dp in metrics.get("sbmd.handler.outcome", {}).get("dataPoints", []):
+        attrs = dp.get("attributes", {})
+        if attrs.get("outcome") == "success":
+            key = (attrs.get("driver"), attrs.get("op_type"))
+            counts[key] = counts.get(key, 0) + dp.get("value", 0)
+    return counts
+
+
 def _exercise_all_runtime_metrics(client, driven, deferred, scenario, extra_context):
     """
     Drive healthy concurrent load via the *driven* per-driver op closures plus a
@@ -482,6 +494,11 @@ def _exercise_all_runtime_metrics(client, driven, deferred, scenario, extra_cont
                 client.execute_resource(resource_uri(dev, "toggle", endpoint_id=1), "")
             except Exception as exc:  # noqa: BLE001
                 errors.append(exc)
+
+    # Per-series success counts before phase 1, so the per-series checks below
+    # compare only the calls these workers issued, not invocations from
+    # commissioning or earlier activity on the same (driver, op_type) series.
+    success_before = _success_by_series(get_metrics(client))
 
     # Phase 1 — healthy concurrent load.
     workers = [threading.Thread(target=op_worker, args=(fn,)) for fn, _, _ in driven]
@@ -546,7 +563,7 @@ def _exercise_all_runtime_metrics(client, driven, deferred, scenario, extra_cont
 
     series_errors = []
     for key, expected_count in expected_exact.items():
-        actual = success_by_key.get(key, 0)
+        actual = success_by_key.get(key, 0) - success_before.get(key, 0)
         if actual != expected_count:
             series_errors.append(
                 f"{key[0]}/{key[1]}: expected exactly {expected_count} successful "
@@ -554,7 +571,7 @@ def _exercise_all_runtime_metrics(client, driven, deferred, scenario, extra_cont
             )
     for key in expected_min_keys:
         floor = deferred_floor.get(key, 1)
-        actual = success_by_key.get(key, 0)
+        actual = success_by_key.get(key, 0) - success_before.get(key, 0)
         if actual < floor:
             series_errors.append(
                 f"{key[0]}/{key[1]}: expected at least {floor} successful invocation(s), "
@@ -850,7 +867,7 @@ def _stub_spec(index):
     device_type = _STUB_DEVICE_TYPE_BASE + index
     return (
         "SbmdDriver({\n"
-        "    schemaVersion: '5.0',\n"
+        "    schemaVersion: '5.1',\n"
         "    driverVersion: 1,\n"
         f"    name: 'Scale Stub {index}',\n"
         "    constants: { EP: '1' },\n"

@@ -52,6 +52,7 @@ from testing.helpers.sbmd_metrics_helpers import (
     find_datapoint,
     format_histogram,
     get_metrics,
+    script_timeout_ms,
 )
 from testing.utils.barton_utils import commission_device, resource_uri
 
@@ -60,7 +61,23 @@ pytestmark = [pytest.mark.requires_matterjs]
 _DRIVER = "deferred-command-test"
 _OP_TYPE = "execute"
 _N = 5
-_SCRIPT_TIMEOUT_MS = 5000  # BCORE_SBMD_SCRIPT_TIMEOUT_MS
+_SCRIPT_TIMEOUT_MS = script_timeout_ms()  # BCORE_SBMD_SCRIPT_TIMEOUT_MS of the build
+
+
+def _js_exception_total(metrics):
+    """Sum of sbmd.js.exception across every datapoint (all phases and drivers)."""
+    return sum(
+        dp.get("value", 0)
+        for dp in metrics.get("sbmd.js.exception", {}).get("dataPoints", [])
+    )
+
+
+def _assert_no_js_exception_added(before, metrics, path):
+    after = _js_exception_total(metrics)
+    assert after == before, (
+        f"sbmd.js.exception rose from {before} to {after} on the {path} path; "
+        f"handler-phase failures must be counted only in handler.outcome."
+    )
 
 
 def _commission(default_environment, matter_deferred_cmd_test_device):
@@ -70,7 +87,10 @@ def _commission(default_environment, matter_deferred_cmd_test_device):
 
 
 @pytest.mark.ci_gate
-@pytest.mark.sbmd_report(scenario="failure_exception_outcome", metrics=["sbmd.handler.outcome", "sbmd.js.exception"])
+@pytest.mark.sbmd_report(
+    scenario="failure_exception_outcome",
+    metrics=["sbmd.handler.outcome", "sbmd.handler.duration_ms", "sbmd.js.exception"],
+)
 def test_exception_outcome_increments_correctly(
     default_environment, matter_deferred_cmd_test_device, sbmd_report
 ):
@@ -87,6 +107,8 @@ def test_exception_outcome_increments_correctly(
     sbmd_report["fault_injection"] = True
     device = _commission(default_environment, matter_deferred_cmd_test_device)
     client = default_environment.get_client()
+
+    exceptions_before = _js_exception_total(get_metrics(client))
 
     for _ in range(_N):
         client.execute_resource(
@@ -124,10 +146,15 @@ def test_exception_outcome_increments_correctly(
     )
     assert dur_dp["count"] == _N
 
+    _assert_no_js_exception_added(exceptions_before, metrics, "thrown-exception")
+
 
 @pytest.mark.slow
 @pytest.mark.ci_gate
-@pytest.mark.sbmd_report(scenario="failure_timeout_outcome", metrics=["sbmd.handler.outcome", "sbmd.handler.duration_ms"])
+@pytest.mark.sbmd_report(
+    scenario="failure_timeout_outcome",
+    metrics=["sbmd.handler.outcome", "sbmd.handler.duration_ms", "sbmd.js.exception"],
+)
 def test_timeout_outcome_records_duration_in_high_latency_buckets(
     default_environment, matter_deferred_cmd_test_device, sbmd_report
 ):
@@ -147,6 +174,8 @@ def test_timeout_outcome_records_duration_in_high_latency_buckets(
     sbmd_report["fault_injection"] = True
     device = _commission(default_environment, matter_deferred_cmd_test_device)
     client = default_environment.get_client()
+
+    exceptions_before = _js_exception_total(get_metrics(client))
 
     # execute_resource blocks until the handler returns (~5 s for busyLoop).
     client.execute_resource(resource_uri(device, "busyLoop", endpoint_id=1), "")
@@ -186,9 +215,14 @@ def test_timeout_outcome_records_duration_in_high_latency_buckets(
         f"{dur_dp.get('buckets')}"
     )
 
+    _assert_no_js_exception_added(exceptions_before, metrics, "timeout")
+
 
 @pytest.mark.ci_gate
-@pytest.mark.sbmd_report(scenario="failure_error_result_outcome", metrics=["sbmd.handler.outcome", "sbmd.js.exception"])
+@pytest.mark.sbmd_report(
+    scenario="failure_error_result_outcome",
+    metrics=["sbmd.handler.outcome", "sbmd.handler.duration_ms", "sbmd.js.exception"],
+)
 def test_error_result_outcome_does_not_produce_exception_outcome(
     default_environment, matter_deferred_cmd_test_device, sbmd_report
 ):
@@ -204,6 +238,8 @@ def test_error_result_outcome_does_not_produce_exception_outcome(
     sbmd_report["fault_injection"] = True
     device = _commission(default_environment, matter_deferred_cmd_test_device)
     client = default_environment.get_client()
+
+    exceptions_before = _js_exception_total(get_metrics(client))
 
     for _ in range(_N):
         client.execute_resource(
@@ -250,3 +286,5 @@ def test_error_result_outcome_does_not_produce_exception_outcome(
         "handler.duration_ms not recorded for error result path"
     )
     assert dur_dp["count"] == _N
+
+    _assert_no_js_exception_added(exceptions_before, metrics, "error-result")

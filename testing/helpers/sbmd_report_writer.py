@@ -50,7 +50,7 @@ import os
 import time
 from pathlib import Path
 
-from testing.helpers.sbmd_metrics_helpers import HISTOGRAM_LABELS
+from testing.helpers.sbmd_metrics_helpers import HISTOGRAM_LABELS, script_timeout_ms
 
 REPORT_DIR = Path(
     os.environ.get(
@@ -211,9 +211,9 @@ def emit_timeseries(scenario, columns, rows, payload=None):
 ARENA_BYTES = 1_048_576          # configured mquickjs arena (BCORE_MQUICKJS_MEMSIZE_BYTES);
                                  # fallback only — _arena_bytes() prefers the sibling
                                  # sbmd.js.heap.arena_bytes metric when a scenario collected it
-SCRIPT_TIMEOUT_MS = int(os.environ.get("SBMD_SCRIPT_TIMEOUT_MS", "5000"))
-                                 # BCORE_SBMD_SCRIPT_TIMEOUT_MS (handler watchdog); override via
-                                 # SBMD_SCRIPT_TIMEOUT_MS if the build changes this CMake option
+SCRIPT_TIMEOUT_MS = script_timeout_ms()
+                                 # BCORE_SBMD_SCRIPT_TIMEOUT_MS (handler watchdog) of the build;
+                                 # SBMD_SCRIPT_TIMEOUT_MS overrides it
 MAX_DEFERRAL_DEPTH = 10          # SbmdDeferredExecutor re-arm circuit-breaker
 
 # Per-call transient allocation is graded per (driver, op_type) series against an
@@ -397,8 +397,8 @@ def _assess(name, summary, arena_bytes=ARENA_BYTES):
     if name == "sbmd.js.heap.peak_bytes":
         # All-time high-water of bytes outstanding *before* a GC ran.  Under
         # mquickjs's lazy compacting GC this rides near 100% and is NOT current
-        # occupancy, so it is reported, never graded.  (An OOM would surface as a
-        # JS exception / allocation failure, which sbmd.js.exception grades.)
+        # occupancy, so it is reported, never graded.  (An OOM in a handler would
+        # surface as an exception outcome in sbmd.handler.outcome.)
         frac = (_gauge(summary) or 0) / arena_bytes
         return "info", f"peak {frac:.1%} of arena (all-time high-water, not live occupancy)"
 

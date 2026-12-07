@@ -180,11 +180,48 @@ def pytest_collection_modifyitems(config, items):
 # ---------------------------------------------------------------------------
 
 
+# Set by the sbmd_report fixture once it has started for a test.
+_SBMD_REPORT_STARTED = pytest.StashKey[bool]()
+
+
 @pytest.hookimpl(hookwrapper=True)
 def pytest_runtest_makereport(item, call):
     outcome = yield
     rep = outcome.get_result()
     setattr(item, f"rep_{rep.when}", rep)
+
+    # A test that skips or errors before the sbmd_report fixture starts (a skip
+    # marker such as requires_matterjs without matter.js, or a skip or error
+    # from an earlier fixture) never reaches the fixture's teardown, so record
+    # its SKIP or FAIL here.
+    if (
+        rep.when == "setup"
+        and (rep.skipped or rep.failed)
+        and not item.stash.get(_SBMD_REPORT_STARTED, False)
+        and _sbmd_report_enabled()
+    ):
+        marker = item.get_closest_marker("sbmd_report")
+        if marker is not None:
+            if rep.skipped:
+                status, message = "SKIP", _skip_reason(rep)
+            else:
+                status, message = "FAIL", str(rep.longrepr)
+
+            # A report I/O problem must not turn into a pytest INTERNALERROR or
+            # change the test's own outcome; warn and carry on.
+            try:
+                from testing.helpers.sbmd_report_writer import emit_report
+
+                emit_report(marker.kwargs["scenario"], {
+                    "context": {"check_status": status, "check_message": message},
+                    "metrics": {},
+                })
+            except Exception as exc:  # noqa: BLE001
+                print(
+                    f"WARNING: could not record sbmd_report entry for {item.nodeid}: {exc}",
+                    file=sys.stderr,
+                    flush=True,
+                )
 
 
 def _sbmd_report_enabled():
@@ -224,6 +261,7 @@ def _sbmd_check_outcome(node):
 @pytest.fixture
 def sbmd_report(request):
     """See the sbmd_report marker (registered in pytest_configure) for usage."""
+    request.node.stash[_SBMD_REPORT_STARTED] = True
     ctx = {}
     yield ctx
 

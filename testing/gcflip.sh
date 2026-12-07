@@ -44,6 +44,7 @@
 #   testing/gcflip.sh status      # print the current DEBUG_GC state
 #   testing/gcflip.sh on          # ensure DEBUG_GC-on build is installed
 #   testing/gcflip.sh off         # ensure DEBUG_GC-off build is installed
+#   testing/gcflip.sh prepare     # build/cache both variants without swapping
 #
 # Env:
 #   GCFLIP_CACHE_DIR   where built archives are cached (default ~/.cache/bartoncore-gcflip)
@@ -214,14 +215,24 @@ with_flip_lock() {
     "$@"
 }
 
+# Cache both variants without touching the installed archive, so a later flip
+# back to "on" is a local swap that cannot fail on a network rebuild.
+prepare_all() {
+    mkdir -p "$CACHE_DIR"
+    ensure_variant_cached on
+    ensure_variant_cached off
+    log "both DEBUG_GC variants cached"
+}
+
 cmd="${1:-status}"
 case "$cmd" in
     on|off) with_flip_lock flip_to "$cmd" ;;
+    prepare) with_flip_lock prepare_all ;;
     status)
         st="$(current_state)"
         log "current DEBUG_GC state: $st"
         log "installed archive sha: $(sha_of "$INSTALLED_A")"
         [[ "$st" == "unknown" ]] && log "(no cached archive matches; run 'on' or 'off' to populate the cache)"
         ;;
-    *) err "unknown command '$cmd' (use: on | off | status)"; exit 2 ;;
+    *) err "unknown command '$cmd' (use: on | off | prepare | status)"; exit 2 ;;
 esac

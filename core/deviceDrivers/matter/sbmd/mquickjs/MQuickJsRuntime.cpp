@@ -179,11 +179,13 @@ bool MQuickJsRuntime::Initialize(size_t memorySize)
     JS_SetInterruptHandler(ctx, ScriptInterruptHandler);
     icDebug("Script execution interrupt handler installed");
 
-    // Install the GC instrumentation callback (passes the metrics instance as opaque).
     // The metrics object outlives Shutdown()/Initialize(), so drop the previous
-    // context's GC baselines first: churn must not be computed across contexts.
+    // context's peak and GC baselines before this context records anything: the
+    // peak and churn must not carry over across contexts.
+    metrics.ResetForNewContext();
+
+    // Install the GC instrumentation callback (passes the metrics instance as opaque).
 #if defined(BARTON_CONFIG_SBMD_METRICS) && defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
-    metrics.ResetGcBaselines();
     JS_SetGCCallback(ctx, &MQuickJsRuntimeMetrics::GCCallback, &metrics);
 #endif
 

@@ -28,7 +28,7 @@ These tests verify the deferred-operation metrics for scenarios beyond
 the basic single-round-trip covered by sbmd_deferred_metrics_test.py:
 
   - rearmToggle   → re-arms once in onResponse   → deferred.depth{sum=1}
-  - timeoutToggle → requestCommand with 1 ms TTL → deferred.timeout
+  - timeoutToggle → requestCommand with timeoutMs 0 (already expired) → deferred.timeout
   - runawayToggle → always re-arms               → deferred.max_depth + in_flight cleanup
 
 The driver (deferred-command-test.sbmd.js) is a test-only driver loaded from
@@ -130,8 +130,8 @@ def test_deferred_timeout_increments_counter_and_cleans_up(
     default_environment, matter_deferred_cmd_test_device, sbmd_report
 ):
     """
-    timeoutToggle issues requestCommand with timeoutMs=1.  The command
-    expires before the virtual device can respond, so the deferred
+    timeoutToggle issues requestCommand with timeoutMs=0, so its deadline has
+    already expired before the virtual device can respond, so the deferred
     operation fires the timeout handler and cleans up.
 
     Expected metrics:

@@ -26,11 +26,15 @@ The SBMD runtime SHALL record mquickjs heap pool utilization as a histogram name
 - **THEN** `sbmd.js.heap.free_bytes` gauge records the current `usage.free_size` value (gap between heap top and stack bottom)
 
 ### Requirement: Peak heap watermark gauge
-The SBMD runtime SHALL maintain a gauge named `sbmd.js.heap.peak_bytes` recording the highest value of `usage.heap_used` observed at a heap snapshot taken via `RecordHeapSnapshot()` (in-activity and idle captures) and, when `BCORE_SBMD_GC_INSTRUMENTATION` is enabled, at GC end (`is_end == 1`, the post-compaction value also recorded as `sbmd.js.heap.live_bytes`), so that the recorded peak is never below the live set. (`JS_MEMUSAGE_WALK_HEAP` is not set, so `usage.heap_free_blocks` is always 0; `heap_used` is used directly as the high-water mark of heap expansion.) The gauge SHALL only update when the newly observed `heap_used` exceeds the previously recorded peak. This gauge SHALL NOT be sampled at GC start (`is_end == 0`): under production's lazy compacting GC, a collection only fires once the arena is nearly exhausted, so a GC-start reading is consistently close to that trigger threshold on every cycle rather than reflecting any particular driver's or handler's true allocation footprint — sampling it there would not distinguish a heavy GC cycle from a light one, only tell you a GC happened at all.
+The SBMD runtime SHALL maintain a gauge named `sbmd.js.heap.peak_bytes` recording the highest value of `usage.heap_used` observed at a heap snapshot taken via `RecordHeapSnapshot()` (in-activity and idle captures) and, when `BCORE_SBMD_GC_INSTRUMENTATION` is enabled, at GC end (`is_end == 1`, the post-compaction value also recorded as `sbmd.js.heap.live_bytes`), so that the recorded peak is never below the live set. (`JS_MEMUSAGE_WALK_HEAP` is not set, so `usage.heap_free_blocks` is always 0; `heap_used` is used directly as the high-water mark of heap expansion.) The gauge SHALL only update when the newly observed `heap_used` exceeds the previously recorded peak, except that `MQuickJsRuntime::Initialize()` SHALL reset the recorded peak for each new JS context, so a re-initialized runtime does not inherit the previous context's high-water mark. This gauge SHALL NOT be sampled at GC start (`is_end == 0`): under production's lazy compacting GC, a collection only fires once the arena is nearly exhausted, so a GC-start reading is consistently close to that trigger threshold on every cycle rather than reflecting any particular driver's or handler's true allocation footprint — sampling it there would not distinguish a heavy GC cycle from a light one, only tell you a GC happened at all.
 
 #### Scenario: Peak watermark monotonically increases
 - **WHEN** successive JS handler invocations allocate progressively more memory
-- **THEN** `sbmd.js.heap.peak_bytes` reflects the highest value observed, never decreasing
+- **THEN** `sbmd.js.heap.peak_bytes` reflects the highest value observed, never decreasing within that JS context
+
+#### Scenario: Peak starts fresh for a new JS context
+- **WHEN** the runtime is shut down and initialized again
+- **THEN** `sbmd.js.heap.peak_bytes` is reset and republished from the new context's initial heap snapshot, not carried over from the previous context
 
 #### Scenario: Peak advances from the post-GC live set
 - **WHEN** GC instrumentation is enabled and a GC cycle ends with a post-compaction `heap_used` above the recorded peak
@@ -186,6 +190,10 @@ The SBMD runtime SHALL count JS exception events during lifecycle phases using a
 #### Scenario: Loading phase exception counted
 - **WHEN** a driver's `.sbmd.js` evaluation throws a JS exception
 - **THEN** `sbmd.js.exception` counter for `phase="loading"` increments with the driver's filename stem
+
+#### Scenario: Handler-invocation failure not counted as a JS exception event
+- **WHEN** a JS handler throws or is stopped by the script timeout during invocation
+- **THEN** `sbmd.handler.outcome` records `outcome="exception"` or `outcome="timeout"`, and `sbmd.js.exception` does not change
 
 ### Requirement: Deferred operation in-flight count
 The SBMD runtime SHALL maintain a gauge named `sbmd.deferred.in_flight` representing the number of `requestCommand` operations currently parked waiting for a device response. The gauge SHALL be incremented when a `PendingOperation` is added to `pendingOperations` in `ExecuteRequestCommand` and decremented in `CompletePendingOperation`.

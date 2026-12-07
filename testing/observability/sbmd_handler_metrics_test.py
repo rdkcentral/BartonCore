@@ -66,7 +66,10 @@ def _write_is_on_n_times(client, device, n):
 
 
 @pytest.mark.ci_gate
-@pytest.mark.sbmd_report(scenario="handler_attributes_populated", metrics=["sbmd.handler.outcome"])
+@pytest.mark.sbmd_report(
+    scenario="handler_attributes_populated",
+    metrics=["sbmd.handler.duration_ms", "sbmd.handler.heap_delta_bytes", "sbmd.handler.outcome"],
+)
 def test_handler_attributes_are_populated(default_environment, matter_light, sbmd_report):
     """
     After read, write, and execute operations, every datapoint in

@@ -225,8 +225,9 @@ namespace barton
         observabilityGaugeRecord(heapArenaGauge, bytes);
     }
 
-    void MQuickJsRuntimeMetrics::ResetGcBaselines()
+    void MQuickJsRuntimeMetrics::ResetForNewContext()
     {
+        peakHeapRecorded = 0;
         preGCHeapUsed = 0;
         prevPostGCHeapUsed = -1;
     }

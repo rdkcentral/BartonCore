@@ -688,9 +688,9 @@ TEST_F(SbmdObservabilityTest, PeakNotBelowLiveSetAfterGc)
     EXPECT_GE(peak, live);
 }
 
-// Initialize() resets the churn baselines before installing the GC callback on a new
-// context. After a reset, the first GC has no baseline and records no churn; the next
-// one does.
+// Initialize() resets per-context state (including the churn baselines) before
+// installing the GC callback on a new context. After a reset, the first GC has no
+// baseline and records no churn; the next one does.
 TEST_F(SbmdObservabilityTest, ChurnSkipsFirstGcAfterBaselineReset)
 {
 #if !defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
@@ -701,7 +701,7 @@ TEST_F(SbmdObservabilityTest, ChurnSkipsFirstGcAfterBaselineReset)
     auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
     ASSERT_NE(ctx, nullptr);
 
-    MQuickJsRuntime::Instance().GetMetrics().ResetGcBaselines();
+    MQuickJsRuntime::Instance().GetMetrics().ResetForNewContext();
     int64_t countBefore = GetHistogramCount("sbmd.js.gc.alloc_churn_bytes");
 
     JS_GC(ctx);
@@ -709,4 +709,31 @@ TEST_F(SbmdObservabilityTest, ChurnSkipsFirstGcAfterBaselineReset)
 
     JS_GC(ctx);
     EXPECT_EQ(GetHistogramCount("sbmd.js.gc.alloc_churn_bytes"), countBefore + 1);
+}
+
+// Handler-invocation exceptions are counted only by sbmd.handler.outcome; sbmd.js.exception
+// covers the init and loading phases.
+TEST_F(SbmdObservabilityTest, HandlerExceptionDoesNotIncrementJsExceptionCounter)
+{
+    double before = GetCounterValue("sbmd.js.exception");
+
+    std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
+    auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
+
+    const char *throwScript = "(function(args) { throw new Error('test throw'); })";
+    SafeJSValue fn(ctx, JS_Eval(ctx, throwScript, strlen(throwScript), "<test>", JS_EVAL_RETVAL));
+    ASSERT_FALSE(JS_IsException(fn.Get()));
+
+    HandlerContext hctx;
+    hctx.deviceUuid = "test-device";
+    hctx.endpointId = "1";
+    SafeJSValue args = SbmdHandlerInvoker::BuildResourceArgs(ctx, hctx, "test.resource", std::nullopt);
+
+    OperationContext opCtx;
+    opCtx.driverStem = "test-driver";
+    opCtx.opType = "read";
+    opCtx.startTime = std::chrono::steady_clock::now();
+
+    EXPECT_FALSE(SbmdHandlerInvoker::InvokeHandler(ctx, fn.Get(), args, &opCtx).has_value());
+    EXPECT_EQ(GetCounterValue("sbmd.js.exception"), before);
 }

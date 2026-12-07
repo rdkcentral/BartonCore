@@ -56,6 +56,8 @@ Histogram bucket reference (15 bounds from observabilityMemory.c → 16 buckets)
 """
 
 import json
+import os
+from pathlib import Path
 
 # Upper bounds for each bucket as defined in observabilityMemory.c.
 # These are shared by every histogram in the system (duration_ms, heap_delta_bytes, etc.)
@@ -69,6 +71,31 @@ HISTOGRAM_LABELS = [
 def get_metrics(client):
     """Return the 'metrics' dict from a b_core_client_get_telemetry() JSON dump."""
     return json.loads(client.get_telemetry()).get("metrics", {})
+
+
+_CMAKE_CACHE = Path(__file__).resolve().parent.parent.parent / "build" / "CMakeCache.txt"
+_DEFAULT_SCRIPT_TIMEOUT_MS = 5000
+
+
+def script_timeout_ms():
+    """The handler watchdog (BCORE_SBMD_SCRIPT_TIMEOUT_MS) of the build under test.
+
+    SBMD_SCRIPT_TIMEOUT_MS overrides it (also honored by the report writer);
+    otherwise it is read from build/CMakeCache.txt, falling back to the CMake
+    default when the cache is absent or does not set it."""
+    override = os.environ.get("SBMD_SCRIPT_TIMEOUT_MS")
+    if override:
+        return int(override)
+
+    try:
+        for line in _CMAKE_CACHE.read_text(encoding="utf-8", errors="replace").splitlines():
+            name, sep, value = line.partition("=")
+            if sep and name.split(":", 1)[0] == "BCORE_SBMD_SCRIPT_TIMEOUT_MS":
+                return int(value.strip())
+    except (OSError, ValueError):
+        pass
+
+    return _DEFAULT_SCRIPT_TIMEOUT_MS
 
 
 # Under the production-representative DEBUG_GC-off build the engine only collects

@@ -103,7 +103,7 @@ def _run(cmd, check=True):
 
 
 def _gcflip(state, check=True):
-    """Flip the mquickjs DEBUG_GC build to *state* (on|off).  Cached after first."""
+    """Run gcflip.sh *state* (on|off|prepare).  Builds are cached after first."""
     return _run(["bash", str(GCFLIP), state], check=check)
 
 
@@ -196,6 +196,12 @@ def main():
             _run(["npm", "--prefix", "testing/mocks/devices/matterjs", "ci"])
 
         REPORT_DIR.mkdir(parents=True, exist_ok=True)
+
+        if args.debug_gc in ("off", "both"):
+            # Build and cache both variants before flipping anything, so the
+            # restore to "on" in the finally below is a local swap that needs
+            # no network rebuild. If this fails, nothing has been flipped yet.
+            _gcflip("prepare")
 
         if args.debug_gc == "on":
             _gcflip("on")
