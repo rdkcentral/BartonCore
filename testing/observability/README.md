@@ -142,7 +142,8 @@ Everything lands in **`testing/.metrics-reports/`**:
 | `observability_run.log` | full console output of the run. |
 
 `--debug-gc both` writes two parallel sets under
-`.metrics-reports-debug_gc_on/` and `.metrics-reports-debug_gc_off/`.
+`.metrics-reports-debug_gc_on/` and `.metrics-reports-debug_gc_off/` (with
+`SBMD_REPORT_DIR` set, `<that dir>-debug_gc_on/` and `<that dir>-debug_gc_off/`).
 
 The report is written by [`testing/helpers/sbmd_report_writer.py`](../helpers/sbmd_report_writer.py).
 Each run **truncates** the previous report (it is keyed by a per-run id), so the

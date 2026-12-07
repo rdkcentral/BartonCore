@@ -97,6 +97,17 @@ def _require_gc_instrumentation():
         )
 
 
+def _variant_report_dir(state):
+    """Report directory for one half of --debug-gc both: a sibling of
+    REPORT_DIR named after it, e.g. testing/.metrics-reports-debug_gc_on, or
+    /data/run1-debug_gc_on when SBMD_REPORT_DIR=/data/run1."""
+    base = REPORT_DIR.resolve()
+    if not base.name:
+        # REPORT_DIR is the filesystem root, which has no name to extend.
+        return base / f"debug_gc_{state}"
+    return base.with_name(f"{base.name}-debug_gc_{state}")
+
+
 def _run(cmd, check=True):
     print(f"\n$ {' '.join(str(c) for c in cmd)}", flush=True)
     return subprocess.run(cmd, cwd=REPO, check=check)
@@ -211,13 +222,9 @@ def main():
             rc = _run_suite(extra, REPORT_DIR)
         elif args.debug_gc == "both":
             _gcflip("on")
-            rc_on = _run_suite(
-                extra, REPORT_DIR.with_name(".metrics-reports-debug_gc_on")
-            )
+            rc_on = _run_suite(extra, _variant_report_dir("on"))
             _gcflip("off")
-            rc_off = _run_suite(
-                extra, REPORT_DIR.with_name(".metrics-reports-debug_gc_off")
-            )
+            rc_off = _run_suite(extra, _variant_report_dir("off"))
             rc = rc_on or rc_off
     finally:
         # Never leave a dev checkout on the non-default build. This covers the
