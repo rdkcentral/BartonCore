@@ -2,6 +2,35 @@
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
 - - -
+## [5.0.0](https://github.com/rdkcentral/BartonCore/compare/615f3ecce67a85985428eb76328f32a6939ec3a6..5.0.0) - 2026-12-01
+#### Breaking Changes
+- **(api)** annotate execute_resource response as an out parameter (#266) - ([bcc0a2f](https://github.com/rdkcentral/BartonCore/commit/bcc0a2fac62330f7320a4ee1705aca136f9719c2)) - Christian Leithner
+#### Bug Fixes
+- **(core)** double free when re-monitoring device (#290) - ([ee1fa8f](https://github.com/rdkcentral/BartonCore/commit/ee1fa8fab97531665d1181a82b6b948516158bb3)) - Christian Leithner
+- **(docker)** apply host networking via compose override in dockerw (#257) - ([299c352](https://github.com/rdkcentral/BartonCore/commit/299c352cc5e24e8cb9ea7bea85aa1e23bfdf9274)) - Christian Leithner
+- **(matter)** bump matter-version to cap googleapis-common-protos (#263) - ([85887a4](https://github.com/rdkcentral/BartonCore/commit/85887a43f61cc9c85bd75aad9dae45190fd95d8c)) - Christian Leithner
+#### Documentation
+- **(openspec)** sync ONVIF capability specs (#275) - ([1b99d5c](https://github.com/rdkcentral/BartonCore/commit/1b99d5ca961fb135f37e9c20da49f7cb42f8482c)) - Christian Leithner
+- **(openspec)** propose native ONVIF camera driver change (#267) - ([f97c838](https://github.com/rdkcentral/BartonCore/commit/f97c838bd7fcfb1cc8f311d5c4857f3cf04fc59c)) - Christian Leithner
+#### Features
+- **(api)** add ONVIF endpoint and credential resource-name constants (#268) - ([0991162](https://github.com/rdkcentral/BartonCore/commit/0991162a861580c13e891b6a17f0e5a4c224a27e)) - Christian Leithner
+- **(drivers)** add native ONVIF camera device driver and build wiring (#271) - ([2b6970c](https://github.com/rdkcentral/BartonCore/commit/2b6970c25ac5523ee4ffc435a41ff35b6ab2a072)) - Christian Leithner
+- **(drivers)** add ONVIF WS-Discovery probe (#270) - ([a7d0ad0](https://github.com/rdkcentral/BartonCore/commit/a7d0ad0f6562883173e41908f28bf18d6d6cc935)) - Christian Leithner
+- **(drivers)** add ONVIF SOAP client with WS-UsernameToken auth (#269) - ([41277f7](https://github.com/rdkcentral/BartonCore/commit/41277f790c287c973e8dd39926eaf30472b2ac68)) - Christian Leithner
+- **(matter)** add SBMD critical event handling (#280) - ([c2a0adc](https://github.com/rdkcentral/BartonCore/commit/c2a0adca9f7b2f39ea30a57f79c79d6ab71852ed)) - rchowdcmcsa
+- **(reference)** drive WebRTC and ONVIF cameras via a stream-backend strategy (#274) - ([fa61d07](https://github.com/rdkcentral/BartonCore/commit/fa61d07b09f291b7f021f9861e81168eee414d6b)) - Christian Leithner
+- **(sbmd)** reduce runtime memory cost of unused SBMD drivers (#286) - ([f5d5b2b](https://github.com/rdkcentral/BartonCore/commit/f5d5b2b63885e2270bc173a3eae70792c9434c47)) - rchowdcmcsa
+#### Miscellaneous Chores
+- Install project-specific rtk hooks (#265) - ([362448f](https://github.com/rdkcentral/BartonCore/commit/362448f4fac578c19d01ddc6ff4c5ef7a204dd24)) - Christian Leithner
+- Add support for rtk (#262) - ([615f3ec](https://github.com/rdkcentral/BartonCore/commit/615f3ecce67a85985428eb76328f32a6939ec3a6)) - Christian Leithner
+#### Refactoring
+- **(sbmd)** make MQuickJsRuntime an instance singleton (#281) - ([132dae3](https://github.com/rdkcentral/BartonCore/commit/132dae33f7731ffd10c1aa1e4ae815d02c811fe2)) - rchowdcmcsa
+#### Tests
+- **(onvif)** add ONVIF camera integration test and environment (#273) - ([d2804fc](https://github.com/rdkcentral/BartonCore/commit/d2804fcdae86a23ac69387e57aa35ac5ed65640b)) - Christian Leithner
+- **(onvif)** add live-RTSP mock ONVIF camera (#272) - ([f3691b7](https://github.com/rdkcentral/BartonCore/commit/f3691b72eee25972f7ab18b53f4fa434e1575b75)) - Christian Leithner
+
+- - -
+
 ## [4.3.0](https://github.com/rdkcentral/BartonCore/compare/125c52342bf5c12dfe19f1a6295eafa712a83137..4.3.0) - 2026-06-01
 #### Bug Fixes
 - race condition in deviceCommunicationWatchdog shutdown (#223) - ([66cc911](https://github.com/rdkcentral/BartonCore/commit/66cc9113a6ced37c7026ce38eca99d5b38aa8e48)) - Christian Leithner
