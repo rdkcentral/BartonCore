@@ -76,6 +76,7 @@ char *__wrap_simpleProtectConfigData(const char *namespace, const char *dataToPr
 char *__wrap_simpleUnprotectConfigData(const char *namespace, const char *protectedData);
 static icDevice *createDummyDevice();
 static icDevice *createCorruptedDummyDevice();
+static char *dummyStorageGet(const char *namespace, const char *key);
 static void dummyStoragePut(const char *namespace, const char *key, const char *value);
 
 static void assertDevicesEqual(icDevice *device1, icDevice *device2);
@@ -1512,6 +1513,51 @@ static void test_jsonDatabaseSaveMetadataFailureLeavesCacheUnchanged(void **stat
     (void) state;
 }
 
+static void test_jsonDatabaseSaveMetadataFailureKeepsPendingLazySave(void **state)
+{
+    // mock so no systemProperties database which equals no database
+    will_return(__wrap_storageLoadJSON, NULL);
+    /// mock initialization of systemProperties database
+    will_return(__wrap_storageSave, true);
+
+    assert_true(jsonDatabaseInitialize());
+
+    icDevice *device = createDummyDevice();
+
+    // Mock saving the device
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseAddDevice(device));
+
+    // A lazy resource save marks the device dirty without writing it out
+    icDeviceResource *resource = resourceClone(linkedListGetElementAt(device->resources, 0));
+    free(resource->value);
+    resource->value = strdup("lazyResourceValue");
+    resource->mode |= RESOURCE_MODE_LAZY_SAVE_NEXT;
+    assert_true(jsonDatabaseSaveResource(resource));
+
+    // A failed metadata save must not drop that pending change
+    icDeviceMetadata *rejected = createDeviceMetadata(device, "rejectedMetadata", "rejectedValue");
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseSaveMetadata(rejected));
+
+    // Mock writing system properties and the device, which must still be dirty
+    will_return(__wrap_storageSave, true);
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    // "devicedb" is the jsonDatabase storage namespace
+    scoped_generic char *saved = dummyStorageGet("devicedb", device->uuid);
+    assert_non_null(saved);
+    assert_non_null(strstr(saved, "lazyResourceValue"));
+    assert_null(strstr(saved, "rejectedValue"));
+
+    resourceDestroy(resource);
+    // We still own devices after we call add
+    deviceDestroy(device);
+
+    (void) state;
+}
+
 static void test_jsonDatabaseGetDeviceByOtherUris(void **state)
 {
     // mock so no systemProperties database which equals no database
@@ -2567,6 +2613,8 @@ int main(int argc, const char **argv)
         cmocka_unit_test_setup_teardown(test_jsonDatabaseSaveMetadata, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(
             test_jsonDatabaseSaveMetadataFailureLeavesCacheUnchanged, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveMetadataFailureKeepsPendingLazySave, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(test_jsonDatabaseGetDeviceByOtherUris, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(
             test_jsonDatabaseGetEndpointByOtherUris, dummyStorageSetup, dummyStorageTeardown),
