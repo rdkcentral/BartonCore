@@ -110,9 +110,9 @@ jobs:
                     BASE_SHA: ${{ github.event.pull_request.base.sha }}
                     HEAD_SHA: ${{ github.event.pull_request.head.sha }}
                 run: |
-                    unarchived=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA...$HEAD_SHA" -- \
+                    set -euo pipefail
+                    unarchived=$(git diff --name-only --diff-filter=ACMR "$BASE_SHA...HEAD" -- \
                         'openspec/changes/' ':(exclude)openspec/changes/archive/')
-                    if [ -n "$unarchived" ]; then
                         echo "::error::This PR adds or modifies OpenSpec changes that are not archived."
                         echo "Archive them with 'openspec archive <change>' before merging, or apply the"
                         echo "'openspec-proposal' label if this is a proposal-only PR."
