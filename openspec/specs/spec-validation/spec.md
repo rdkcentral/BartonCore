@@ -24,7 +24,7 @@ The Docker builder image SHALL install a pinned version of the `openspec` CLI so
 - **THEN** `openspec --version` SHALL succeed and report the pinned version
 
 ### Requirement: CI enforces strict spec validation
-A CI workflow SHALL run `openspec validate --specs --strict` over all specs on every pull request and SHALL fail the check when any spec is invalid.
+A CI workflow SHALL run `openspec validate --specs --strict` over all specs on every pull request that changes `openspec/**`, `.github/workflows/validate-openspec.yaml`, or `docker/Dockerfile`, and SHALL fail the check when any spec is invalid.
 
 #### Scenario: Pull request with a valid spec set
 - **WHEN** a pull request is opened and all specs conform to the v4 structure
