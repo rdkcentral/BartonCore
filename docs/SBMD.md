@@ -910,7 +910,8 @@ endpoint-level resources.
 
 #### `dataModel.setMetadata(name, value)`
 
-Set arbitrary name/value metadata on the device.
+Set arbitrary name/value metadata on the device. Metadata is not for secrets:
+values are stored unencrypted and can appear in logs and events.
 
 | Parameter | Type | Description |
 |---|---|---|
@@ -1007,7 +1008,7 @@ Read a Matter attribute from the device. Completion is deferred to the
 
 Store a key-value pair in non-volatile storage. Survives device and service
 reboots. Values are always strings. Stored in device metadata with an `sbmd.`
-key prefix.
+key prefix, so the same rule applies: do not store secrets here.
 
 #### `storage.setTransientData(name, value, ttlSecs)`
 

@@ -573,6 +573,9 @@ gboolean b_core_client_set_system_property(BCoreClient *self, const gchar *name,
  *
  * @brief Write metadata to a device or endpoint
  *
+ * Metadata is not for secrets. Values are stored unencrypted and can appear in logs and
+ * events. Credentials belong in a resource the device driver marks sensitive.
+ *
  * Returns: gboolean - TRUE if the resource was written successfully, otherwise FALSE.
  */
 gboolean b_core_client_write_metadata(BCoreClient *self, const gchar *uri, const gchar *value);

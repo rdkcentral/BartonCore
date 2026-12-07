@@ -58,7 +58,10 @@ extern "C" {
 // Stubs for C APIs referenced by SbmdHandlerInvoker
 void updateResource(const char *, const char *, const char *, const char *, void *) {}
 
-void setMetadata(const char *, const char *, const char *, const char *) {}
+bool setMetadata(const char *, const char *, const char *, const char *)
+{
+    return true;
+}
 
 bool deviceServiceSetMetadata(const char *, const char *)
 {

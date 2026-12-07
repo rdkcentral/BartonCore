@@ -52,7 +52,7 @@ extern void updateResource(const char *deviceUuid,
                            const char *newValue,
                            void *metadata);
 
-extern void setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value);
+extern bool setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value);
 
 extern bool deviceServiceSetMetadata(const char *uri, const char *value);
 }

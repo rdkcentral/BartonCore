@@ -32,8 +32,10 @@
 #include "../../src/deviceDriverManager.h"
 #include "deviceServicePrivate.h"
 #include <cmocka.h>
+#include <commonDeviceDefs.h>
 #include <device/icDevice.h>
 #include <device/icDeviceEndpoint.h>
+#include <device/icDeviceMetadata.h>
 #include <device/icDeviceResource.h>
 #include <deviceCommunicationWatchdog.h>
 #include <deviceDescriptors.h>
@@ -1307,6 +1309,275 @@ static void test_rollback_multiple_drivers_same_class_single_event(void **state)
     destroyMockDriver(driver3);
 }
 
+// ========== Metadata Tests ==========
+
+// When false, the metadata-related wraps below pass through to the real functions so other tests are unaffected
+static bool metadataMocksEnabled = false;
+static int metadataUpdatedEventCalled = 0;
+static int driverMetadataUpdatedCalled = 0;
+
+bool __real_jsonDatabaseIsUriAccessible(const char *uri);
+icDeviceMetadata *__real_jsonDatabaseGetMetadataByUri(const char *uri);
+bool __real_jsonDatabaseSaveMetadata(icDeviceMetadata *metadata);
+icDevice *__real_jsonDatabaseGetDeviceById(const char *uuid);
+DeviceDriver *__real_deviceDriverManagerGetDeviceDriver(const char *driverName);
+void __real_sendMetadataUpdatedEvent(icDeviceMetadata *metadata);
+
+bool __wrap_jsonDatabaseIsUriAccessible(const char *uri)
+{
+    if (!metadataMocksEnabled)
+    {
+        return __real_jsonDatabaseIsUriAccessible(uri);
+    }
+
+    return true;
+}
+
+icDeviceMetadata *__wrap_jsonDatabaseGetMetadataByUri(const char *uri)
+{
+    if (!metadataMocksEnabled)
+    {
+        return __real_jsonDatabaseGetMetadataByUri(uri);
+    }
+
+    return mock_ptr_type(icDeviceMetadata *);
+}
+
+bool __wrap_jsonDatabaseSaveMetadata(icDeviceMetadata *metadata)
+{
+    if (!metadataMocksEnabled)
+    {
+        return __real_jsonDatabaseSaveMetadata(metadata);
+    }
+
+    const char *uri = metadata->uri;
+    const char *value = metadata->value;
+    check_expected(uri);
+    check_expected(value);
+
+    return mock_type(bool);
+}
+
+icDevice *__wrap_jsonDatabaseGetDeviceById(const char *uuid)
+{
+    if (!metadataMocksEnabled)
+    {
+        return __real_jsonDatabaseGetDeviceById(uuid);
+    }
+
+    return mock_ptr_type(icDevice *);
+}
+
+DeviceDriver *__wrap_deviceDriverManagerGetDeviceDriver(const char *driverName)
+{
+    if (!metadataMocksEnabled)
+    {
+        return __real_deviceDriverManagerGetDeviceDriver(driverName);
+    }
+
+    return mock_ptr_type(DeviceDriver *);
+}
+
+void __wrap_sendMetadataUpdatedEvent(icDeviceMetadata *metadata)
+{
+    if (!metadataMocksEnabled)
+    {
+        __real_sendMetadataUpdatedEvent(metadata);
+
+        return;
+    }
+
+    const char *uri = metadata->uri;
+    check_expected(uri);
+    metadataUpdatedEventCalled++;
+}
+
+static void mockMetadataUpdated(DeviceDriver *driver, const icDevice *device, const char *key, const char *value)
+{
+    (void) driver;
+    (void) device;
+    check_expected(key);
+    check_expected(value);
+    driverMetadataUpdatedCalled++;
+}
+
+static int metadataTestSetup(void **state)
+{
+    (void) state;
+    metadataMocksEnabled = true;
+    metadataUpdatedEventCalled = 0;
+    driverMetadataUpdatedCalled = 0;
+
+    return 0;
+}
+
+static int metadataTestTeardown(void **state)
+{
+    (void) state;
+    metadataMocksEnabled = false;
+
+    return 0;
+}
+
+static icDeviceMetadata *createTestMetadata(const char *deviceUuid, const char *name, const char *value)
+{
+    icDeviceMetadata *metadata = calloc(1, sizeof(icDeviceMetadata));
+    metadata->deviceUuid = strdup(deviceUuid);
+    metadata->id = strdup(name);
+    metadata->value = strdup(value);
+    metadata->uri = metadataUriCreate(deviceUuid, NULL, name);
+
+    return metadata;
+}
+
+static void test_set_metadata_save_failure_new_value(void **state)
+{
+    (void) state;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, NULL);
+    expect_string(__wrap_jsonDatabaseSaveMetadata, uri, "/dev1/m/testKey");
+    expect_string(__wrap_jsonDatabaseSaveMetadata, value, "newValue");
+    will_return(__wrap_jsonDatabaseSaveMetadata, false);
+
+    assert_false(deviceServiceSetMetadata("/dev1/m/testKey", "newValue"));
+
+    // No device lookup is mocked, so cmocka also fails the test if the driver path is reached
+    assert_int_equal(0, metadataUpdatedEventCalled);
+    assert_int_equal(0, driverMetadataUpdatedCalled);
+}
+
+static void test_set_metadata_save_failure_changed_value(void **state)
+{
+    (void) state;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, createTestMetadata("dev1", "testKey", "oldValue"));
+    expect_string(__wrap_jsonDatabaseSaveMetadata, uri, "/dev1/m/testKey");
+    expect_string(__wrap_jsonDatabaseSaveMetadata, value, "newValue");
+    will_return(__wrap_jsonDatabaseSaveMetadata, false);
+
+    assert_false(setMetadata("dev1", NULL, "testKey", "newValue"));
+
+    assert_int_equal(0, metadataUpdatedEventCalled);
+    assert_int_equal(0, driverMetadataUpdatedCalled);
+}
+
+static void test_set_metadata_save_failure_endpoint_metadata(void **state)
+{
+    (void) state;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, NULL);
+    expect_string(__wrap_jsonDatabaseSaveMetadata, uri, "/dev1/ep/1/m/testKey");
+    expect_string(__wrap_jsonDatabaseSaveMetadata, value, "newValue");
+    will_return(__wrap_jsonDatabaseSaveMetadata, false);
+
+    assert_false(deviceServiceSetMetadata("/dev1/ep/1/m/testKey", "newValue"));
+
+    assert_int_equal(0, metadataUpdatedEventCalled);
+    assert_int_equal(0, driverMetadataUpdatedCalled);
+}
+
+static void test_set_metadata_save_failure_comm_fail_override(void **state)
+{
+    (void) state;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, NULL);
+    expect_string(__wrap_jsonDatabaseSaveMetadata, uri, "/dev1/m/" COMMON_DEVICE_METADATA_COMMFAIL_OVERRIDE_SECS);
+    expect_string(__wrap_jsonDatabaseSaveMetadata, value, "60");
+    will_return(__wrap_jsonDatabaseSaveMetadata, false);
+
+    // The comm-fail timer is reprogrammed only after a device lookup, which is not mocked here
+    assert_false(setMetadata("dev1", NULL, COMMON_DEVICE_METADATA_COMMFAIL_OVERRIDE_SECS, "60"));
+
+    assert_int_equal(0, metadataUpdatedEventCalled);
+    assert_int_equal(0, driverMetadataUpdatedCalled);
+}
+
+static void test_set_metadata_invalid_args(void **state)
+{
+    (void) state;
+
+    // No database mock is queued, so cmocka also fails the test if the lookup is reached
+    assert_false(setMetadata("dev1", NULL, "testKey", NULL));
+
+    assert_int_equal(0, metadataUpdatedEventCalled);
+    assert_int_equal(0, driverMetadataUpdatedCalled);
+}
+
+static void test_set_boolean_metadata_save_failure(void **state)
+{
+    (void) state;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, NULL);
+    expect_string(__wrap_jsonDatabaseSaveMetadata, uri, "/dev1/m/testKey");
+    expect_string(__wrap_jsonDatabaseSaveMetadata, value, "true");
+    will_return(__wrap_jsonDatabaseSaveMetadata, false);
+
+    assert_false(setBooleanMetadata("dev1", NULL, "testKey", true));
+
+    assert_int_equal(0, metadataUpdatedEventCalled);
+}
+
+static void test_set_json_metadata_save_failure(void **state)
+{
+    (void) state;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, NULL);
+    expect_string(__wrap_jsonDatabaseSaveMetadata, uri, "/dev1/m/testKey");
+    expect_string(__wrap_jsonDatabaseSaveMetadata, value, "\"jsonValue\"");
+    will_return(__wrap_jsonDatabaseSaveMetadata, false);
+
+    cJSON *value = cJSON_CreateString("jsonValue");
+    assert_false(setJsonMetadata("dev1", NULL, "testKey", value));
+    cJSON_Delete(value);
+
+    assert_int_equal(0, metadataUpdatedEventCalled);
+}
+
+static void test_set_metadata_save_success(void **state)
+{
+    (void) state;
+
+    icDevice *device = calloc(1, sizeof(icDevice));
+    device->uuid = strdup("dev1");
+    device->managingDeviceDriver = strdup("testDriver");
+    device->endpoints = linkedListCreate();
+    device->resources = linkedListCreate();
+    device->metadata = linkedListCreate();
+
+    DeviceDriver *driver = createMockDriver("testDriver", false, false, true);
+    driver->metadataUpdated = mockMetadataUpdated;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, NULL);
+    expect_string(__wrap_jsonDatabaseSaveMetadata, uri, "/dev1/m/testKey");
+    expect_string(__wrap_jsonDatabaseSaveMetadata, value, "newValue");
+    will_return(__wrap_jsonDatabaseSaveMetadata, true);
+    // setMetadata takes ownership of the device and destroys it
+    will_return(__wrap_jsonDatabaseGetDeviceById, device);
+    will_return(__wrap_deviceDriverManagerGetDeviceDriver, driver);
+    expect_string(__wrap_sendMetadataUpdatedEvent, uri, "/dev1/m/testKey");
+    expect_string(mockMetadataUpdated, key, "testKey");
+    expect_string(mockMetadataUpdated, value, "newValue");
+
+    assert_true(deviceServiceSetMetadata("/dev1/m/testKey", "newValue"));
+
+    assert_int_equal(1, metadataUpdatedEventCalled);
+    assert_int_equal(1, driverMetadataUpdatedCalled);
+
+    destroyMockDriver(driver);
+}
+
+static void test_set_metadata_unchanged_value_skips_save(void **state)
+{
+    (void) state;
+
+    will_return(__wrap_jsonDatabaseGetMetadataByUri, createTestMetadata("dev1", "testKey", "sameValue"));
+
+    assert_true(setMetadata("dev1", NULL, "testKey", "sameValue"));
+
+    assert_int_equal(0, metadataUpdatedEventCalled);
+    assert_int_equal(0, driverMetadataUpdatedCalled);
+}
+
 int main(int argc, const char **argv)
 {
 
@@ -1368,6 +1639,21 @@ int main(int argc, const char **argv)
         cmocka_unit_test(test_mixed_neverReject_descriptors_not_ready),
         cmocka_unit_test(test_all_neverReject_false_descriptors_not_ready_fails),
         cmocka_unit_test(test_rollback_multiple_drivers_same_class_single_event),
+        cmocka_unit_test_setup_teardown(
+            test_set_metadata_save_failure_new_value, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_set_metadata_save_failure_changed_value, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_set_metadata_save_failure_endpoint_metadata, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_set_metadata_save_failure_comm_fail_override, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(test_set_metadata_invalid_args, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_set_boolean_metadata_save_failure, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(test_set_json_metadata_save_failure, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(test_set_metadata_save_success, metadataTestSetup, metadataTestTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_set_metadata_unchanged_value_skips_save, metadataTestSetup, metadataTestTeardown),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

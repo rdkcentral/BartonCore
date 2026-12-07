@@ -1767,14 +1767,20 @@ bool jsonDatabaseSaveMetadata(icDeviceMetadata *metadata)
     {
         pthread_mutex_lock(&mtx);
         DeviceCacheEntry *entry = NULL;
+        // What changed in the cache, so a failed save can be undone
+        icDeviceMetadata *dbMetadata = NULL;
+        char *oldValue = NULL;
+        icLinkedList *metadataList = NULL;
+        icDeviceMetadata *newMetadata = NULL;
+
         // Copy over the pieces we can update in our internal cache
         Locator *locator = (Locator *) hashMapGet(resourcesByUri, metadata->uri, strlen(metadata->uri) + 1);
         if (locator != NULL)
         {
             if (locator->locatorType == LOCATOR_TYPE_METADATA)
             {
-                icDeviceMetadata *dbMetadata = locator->locator.metadataLocator.metadata;
-                free(dbMetadata->value);
+                dbMetadata = locator->locator.metadataLocator.metadata;
+                oldValue = dbMetadata->value;
                 dbMetadata->value = strdup(metadata->value);
                 // Mark the device dirty and save
                 entry = locator->locator.metadataLocator.deviceCacheEntry;
@@ -1784,22 +1790,20 @@ bool jsonDatabaseSaveMetadata(icDeviceMetadata *metadata)
         {
             // Create new metadata
             entry = hashMapGet(devices, metadata->deviceUuid, strlen(metadata->deviceUuid) + 1);
+            icDeviceEndpoint *endpoint = NULL;
+
             if (entry != NULL && metadata->endpointId != NULL)
             {
                 // Add endpoint metadata
                 icLinkedListIterator *iter = linkedListIteratorCreate(entry->device->endpoints);
                 while (linkedListIteratorHasNext(iter))
                 {
-                    icDeviceEndpoint *endpoint = (icDeviceEndpoint *) linkedListIteratorGetNext(iter);
-                    if (strcmp(endpoint->id, metadata->endpointId) == 0)
+                    icDeviceEndpoint *candidate = (icDeviceEndpoint *) linkedListIteratorGetNext(iter);
+
+                    if (strcmp(candidate->id, metadata->endpointId) == 0)
                     {
-                        icDeviceMetadata *newMetadata = metadataClone(metadata);
-                        linkedListAppend(endpoint->metadata, newMetadata);
-                        if (!addDeviceMetadataURIEntry(entry, endpoint, newMetadata))
-                        {
-                            // Null out entry so we return false
-                            entry = NULL;
-                        }
+                        endpoint = candidate;
+                        metadataList = endpoint->metadata;
                         break;
                     }
                 }
@@ -1808,27 +1812,61 @@ bool jsonDatabaseSaveMetadata(icDeviceMetadata *metadata)
             else if (entry != NULL)
             {
                 // Add device metadata
-                icDeviceMetadata *newMetadata = metadataClone(metadata);
-                linkedListAppend(entry->device->metadata, newMetadata);
-                if (!addDeviceMetadataURIEntry(entry, NULL, newMetadata))
+                metadataList = entry->device->metadata;
+            }
+
+            if (metadataList != NULL)
+            {
+                newMetadata = metadataClone(metadata);
+                linkedListAppend(metadataList, newMetadata);
+
+                if (!addDeviceMetadataURIEntry(entry, endpoint, newMetadata))
                 {
+                    linkedListDelete(
+                        metadataList, newMetadata, compareMetadata, (linkedListItemFreeFunc) metadataDestroy);
+                    newMetadata = NULL;
                     // Null out entry so we return false
                     entry = NULL;
                 }
+            }
+            else
+            {
+                icLogWarn(LOG_TAG, "%s: no such device or endpoint for metadata %s", __func__, metadata->uri);
+                entry = NULL;
             }
         }
 
         // Flush the change if we did something
         if (entry != NULL)
         {
+            bool wasDirty = entry->dirty;
             entry->dirty = true;
             retval = saveDevice(entry->device);
             if (retval)
             {
                 entry->dirty = false;
             }
+            else
+            {
+                // Undo the cache change so the cache never holds a metadata value that wasn't persisted
+                if (dbMetadata != NULL)
+                {
+                    free(dbMetadata->value);
+                    dbMetadata->value = oldValue;
+                    oldValue = NULL;
+                }
+                else if (newMetadata != NULL)
+                {
+                    removeMetadataURIEntry(newMetadata);
+                    linkedListDelete(
+                        metadataList, newMetadata, compareMetadata, (linkedListItemFreeFunc) metadataDestroy);
+                }
+
+                entry->dirty = wasDirty;
+            }
         }
 
+        free(oldValue);
         pthread_mutex_unlock(&mtx);
     }
 

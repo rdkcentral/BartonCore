@@ -342,13 +342,13 @@ interface SbmdResultBuilder {
         updateResource(resource: string, value: string): SbmdResultBuilder;
         /** Update an endpoint-level resource. */
         updateResource(endpoint: string, resource: string, value: string, metadata?: any): SbmdResultBuilder;
-        /** Set device metadata. */
+        /** Set device metadata. Not for secrets: values are stored unencrypted and can appear in logs and events. */
         setMetadata(name: string, value: string): SbmdResultBuilder;
     };
 
     /** Persistent and transient storage operations. */
     storage: {
-        /** Store a key-value pair in non-volatile storage. */
+        /** Store a key-value pair in non-volatile storage, as device metadata. Not for secrets. */
         setPersistentData(key: string, value: string): SbmdResultBuilder;
         /** Store a key-value pair in memory with TTL-based expiry. */
         setTransientData(key: string, value: string, ttlSecs: number): SbmdResultBuilder;
