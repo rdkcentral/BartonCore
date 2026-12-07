@@ -33,7 +33,7 @@ Builds build/size (Release, no sanitizers) and measures libBartonCore.so; --upda
 
 quality_require_tool bloaty
 SNAPSHOT="${QUALITY_ROOT}/.size-snapshot.json"
-if quality_update_requested "$@" && [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+if quality_update_requested "$@" && [[ -n "$(git status --porcelain --untracked-files=normal)" ]]; then
     quality_finish error "refusing to update .size-snapshot.json from a dirty tree; commit first"
 fi
 quality_preset_build size --target BartonCore > "${REPORT_DIR}/build.log" 2>&1 \

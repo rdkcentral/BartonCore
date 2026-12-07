@@ -15,6 +15,9 @@
         "CMAKE_PROJECT_barton-core_INCLUDE": "${sourceDir}/config/cmake/platforms/dev/linux.cmake",
         "CMAKE_BUILD_TYPE": "Debug",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+        "BUILD_TESTING": "ON",
+        "BCORE_BUILD_WITH_SSP": "ON",
+        "BCORE_BUILD_WITH_ASAN": "ON",
         "BCORE_MATTER_INSTALL_DIR": "${sourceDir}/build/matter-install"
       }
     },

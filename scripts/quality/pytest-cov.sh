@@ -42,7 +42,8 @@ COVERAGE_FILE="${REPORT_DIR}/.coverage" testing/py_test.sh --cov --cov-report="x
     --cov-report=term "$@" > "${REPORT_DIR}/pytest.log" 2>&1
 rc=$?
 set -e
-quality_require_file "${REPORT_DIR}/coverage.xml" "pytest-cov produced no coverage.xml (see pytest.log)"
+# Prerequisites were checked above, so missing output from an attempted run is a tool error.
+[[ -f "${REPORT_DIR}/coverage.xml" ]] || quality_finish error "pytest exited $rc without writing coverage.xml (see pytest.log)"
 rate="$(python3 -c 'import sys,xml.etree.ElementTree as E; print(round(float(E.parse(sys.argv[1]).getroot().get("line-rate"))*100,2))' "${REPORT_DIR}/coverage.xml")"
 case $rc in
     0) quality_finish pass "line coverage ${rate}%" ;;

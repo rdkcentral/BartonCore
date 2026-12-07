@@ -36,6 +36,11 @@ set -euo pipefail
 
 QUALITY_ROOT="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)"
 REPORTS_ROOT="${BCORE_REPORTS_DIR:-${QUALITY_ROOT}/build/reports}"
+# Resolve a relative override against the caller's directory before
+# quality_init changes to the repository root, and export it so child checks
+# and testing/py_test.sh use the same location.
+REPORTS_ROOT="$(realpath -m "${REPORTS_ROOT}")"
+export BCORE_REPORTS_DIR="${REPORTS_ROOT}"
 BASELINE_DIR="${QUALITY_ROOT}/config/quality"
 BUILD_ROOT="${QUALITY_ROOT}/build"
 
