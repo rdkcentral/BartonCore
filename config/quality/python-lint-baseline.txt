@@ -116,15 +116,15 @@ testing/test/sbmd_deferred_metrics_test.py: ruff-I001: Import block is un-sorted
 testing/test/sbmd_lazy_activation_test.py: ruff-I001: Import block is un-sorted or un-formatted
 testing/test/temperature_sensor_test.py: ruff-I001: Import block is un-sorted or un-formatted
 testing/test/thermostat_test.py: ruff-F401: `testing.mocks.devices.matter.matter_thermostat.matter_thermostat` imported but unused
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
-testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line 28: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
+testing/test/thermostat_test.py: ruff-F811: Redefinition of unused `matter_thermostat` from line N: `matter_thermostat` redefined here
 testing/test/thermostat_test.py: ruff-I001: Import block is un-sorted or un-formatted
 testing/test/thermostat_with_fan_test.py: ruff-E501: Line too long (123 > 120)
 testing/test/thermostat_with_fan_test.py: ruff-I001: Import block is un-sorted or un-formatted

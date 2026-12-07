@@ -44,11 +44,15 @@ set -e
     python3 - "${REPORT_DIR}/ruff.json" "$QUALITY_ROOT" <<'PY'
 import json
 import os
+import re
 import sys
 
 root = sys.argv[2] + os.sep
 for d in json.load(open(sys.argv[1])):
-    print(f"{d['filename'].removeprefix(root)}: ruff-{d['code']}: {d['message']}")
+    # Messages can embed locations ("from line 28"); normalize them so keys stay
+    # line-independent.
+    msg = re.sub(r"\bline \d+", "line N", d["message"])
+    print(f"{d['filename'].removeprefix(root)}: ruff-{d['code']}: {msg}")
 PY
     sed -nE 's|^([^:]+):[0-9]+: error: (.*)  \[([a-z-]+)\]$|\1: mypy-\3: \2|p' "${REPORT_DIR}/mypy.txt"
 } | LC_ALL=C sort > "${REPORT_DIR}/findings.txt"

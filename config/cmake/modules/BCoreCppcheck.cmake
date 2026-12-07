@@ -45,7 +45,11 @@ if (BCORE_CPPCHECK_EXE AND BCORE_PYTHON3_EXE)
             --suppressions-list=${PROJECT_SOURCE_DIR}/config/quality/cppcheck-suppressions.txt
             -D__GNUC__=13 -D__x86_64__
             -D__ORDER_LITTLE_ENDIAN__=1234 -D__ORDER_BIG_ENDIAN__=4321 -D__BYTE_ORDER__=1234
-            -i${PROJECT_SOURCE_DIR}/third_party -i${PROJECT_BINARY_DIR}
+            -i${PROJECT_SOURCE_DIR}/third_party -i${PROJECT_SOURCE_DIR}/build -i${PROJECT_BINARY_DIR}
+            # -i skips translation units only; also drop findings reported in
+            # headers under build/ (shared Matter installs) and third_party/.
+            --suppress=*:${PROJECT_SOURCE_DIR}/build/*
+            --suppress=*:${PROJECT_SOURCE_DIR}/third_party/*
             --xml --output-file=${PROJECT_BINARY_DIR}/cppcheck.xml
         WORKING_DIRECTORY ${PROJECT_SOURCE_DIR}
         COMMENT "Running cppcheck"

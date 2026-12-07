@@ -110,6 +110,7 @@ quality_require_file "${BUILD_ROOT}/dev/cppcheck.xml" "cppcheck produced no repo
 cp "${BUILD_ROOT}/dev/cppcheck.xml" "$XML"
 python3 - "$XML" "$QUALITY_ROOT" > "${REPORT_DIR}/findings.txt" <<'PY'
 import os
+import re
 import sys
 import xml.etree.ElementTree as ET
 
@@ -124,7 +125,10 @@ for err in ET.parse(sys.argv[1]).getroot().iter("error"):
     if (path, line, err.get("id"), err.get("msg")) in seen:
         continue
     seen.add((path, line, err.get("id"), err.get("msg")))
-    print(f"{path.removeprefix(root)}: {err.get('id')}: {err.get('msg')}")
+    # Messages can embed locations ("at line 66"); normalize them so keys stay
+    # line-independent.
+    msg = re.sub(r"\bline \d+", "line N", err.get("msg") or "")
+    print(f"{path.removeprefix(root)}: {err.get('id')}: {msg}")
 PY
 
 BASELINE="${BASELINE_DIR}/cppcheck-baseline.txt"

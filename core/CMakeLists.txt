@@ -454,6 +454,14 @@ if (BCORE_GEN_GIR)
             set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libtsan.so)")
         endif()
         set(ASAN_STUBS_ENV "TSAN_OPTIONS=report_bugs=0")
+    elseif (BCORE_BUILD_WITH_UBSAN)
+        # Clang does not link the UBSan runtime into shared libraries, so the
+        # python3 process importing them needs it preloaded (as py_test.sh does).
+        if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.ubsan_standalone-x86_64.so)")
+        elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libubsan.so)")
+        endif()
     endif()
 
     configure_file(gen_pygobject_stubs.in gen_pygobject_stubs @ONLY)
