@@ -162,13 +162,26 @@ current_state() {
     echo "unknown"
 }
 
+# Records the sha of the archive BartonCore was last relinked and installed
+# against. Written only after a successful relink, so a failed or interrupted
+# relink leaves it stale and the next flip relinks again instead of treating
+# the already-swapped archive as done.
+LINKED_MARKER="$REPO/build/.gcflip-linked-archive.sha"
+
 relink_bartoncore() {
     [[ "${GCFLIP_NO_RELINK:-0}" == "1" ]] && { log "GCFLIP_NO_RELINK=1 — skipping relink"; return; }
     log "relinking + installing BartonCore against the swapped archive"
+    rm -f "$LINKED_MARKER"
     rm -f "$REPO"/build/core/libBartonCore.so*
     cmake --build "$REPO/build" --target BartonCore >/dev/null
     cmake --build "$REPO/build" --target install >/dev/null
+    sha_of "$INSTALLED_A" > "$LINKED_MARKER"
     log "BartonCore relinked + installed"
+}
+
+# True when BartonCore was last relinked against the archive now installed.
+linked_against_installed() {
+    [[ -f "$LINKED_MARKER" && "$(cat "$LINKED_MARKER")" == "$(sha_of "$INSTALLED_A")" ]]
 }
 
 flip_to() {
@@ -188,7 +201,14 @@ flip_to() {
 
     local target="$CACHE_DIR/libmquickjs-$variant.a"
     if [[ "$(sha_of "$INSTALLED_A")" == "$(sha_of "$target")" ]]; then
-        log "already DEBUG_GC-$variant (installed archive matches cache) — nothing to do"
+        if [[ "${GCFLIP_NO_RELINK:-0}" == "1" ]] || linked_against_installed; then
+            log "already DEBUG_GC-$variant (installed archive matches cache) — nothing to do"
+            return
+        fi
+        # The archive was swapped but the relink that should follow did not
+        # complete (or predates this check); finish it now.
+        log "DEBUG_GC-$variant archive installed but BartonCore not relinked against it — relinking"
+        relink_bartoncore
         return
     fi
 
