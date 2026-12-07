@@ -207,21 +207,33 @@ def pytest_runtest_makereport(item, call):
             else:
                 status, message = "FAIL", str(rep.longrepr)
 
-            # A report I/O problem must not turn into a pytest INTERNALERROR or
-            # change the test's own outcome; warn and carry on.
-            try:
-                from testing.helpers.sbmd_report_writer import emit_report
+            _record_sbmd_report(
+                item,
+                lambda: (
+                    marker.kwargs["scenario"],
+                    {"context": {"check_status": status, "check_message": message}, "metrics": {}},
+                ),
+            )
 
-                emit_report(marker.kwargs["scenario"], {
-                    "context": {"check_status": status, "check_message": message},
-                    "metrics": {},
-                })
-            except Exception as exc:  # noqa: BLE001
-                print(
-                    f"WARNING: could not record sbmd_report entry for {item.nodeid}: {exc}",
-                    file=sys.stderr,
-                    flush=True,
-                )
+
+def _record_sbmd_report(item, build_entry):
+    """Write one sbmd_report entry. build_entry() returns (scenario, payload).
+
+    Reporting is best-effort: a failure while sampling metrics or writing the
+    report (unwritable directory, full disk, malformed report file, client
+    error) is printed as a warning and never changes the test's own outcome or
+    becomes a pytest INTERNALERROR."""
+    try:
+        from testing.helpers.sbmd_report_writer import emit_report
+
+        scenario, payload = build_entry()
+        emit_report(scenario, payload)
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"WARNING: could not record sbmd_report entry for {item.nodeid}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def _sbmd_report_enabled():
@@ -269,23 +281,26 @@ def sbmd_report(request):
     if marker is None or not _sbmd_report_enabled():
         return
 
-    from testing.helpers.sbmd_metrics_helpers import get_metrics
-    from testing.helpers.sbmd_report_writer import collect, emit_report
+    def build_entry():
+        from testing.helpers.sbmd_metrics_helpers import get_metrics
+        from testing.helpers.sbmd_report_writer import collect
 
-    status, message = _sbmd_check_outcome(request.node)
+        status, message = _sbmd_check_outcome(request.node)
 
-    metric_names = marker.kwargs.get("metrics", [])
-    if metric_names:
-        client_fixture = marker.kwargs.get("client_fixture", "default_environment")
-        client = request.getfixturevalue(client_fixture).get_client()
-        metrics = collect(get_metrics(client), metric_names)
-    else:
-        metrics = {}
+        metric_names = marker.kwargs.get("metrics", [])
+        if metric_names:
+            client_fixture = marker.kwargs.get("client_fixture", "default_environment")
+            client = request.getfixturevalue(client_fixture).get_client()
+            metrics = collect(get_metrics(client), metric_names)
+        else:
+            metrics = {}
 
-    emit_report(marker.kwargs["scenario"], {
-        "context": {**ctx, "check_status": status, "check_message": message},
-        "metrics": metrics,
-    })
+        return marker.kwargs["scenario"], {
+            "context": {**ctx, "check_status": status, "check_message": message},
+            "metrics": metrics,
+        }
+
+    _record_sbmd_report(request.node, build_entry)
 
 
 # ---------------------------------------------------------------------------

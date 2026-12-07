@@ -439,6 +439,8 @@ def test_heavy_transient_allocation_is_not_retained(
 # ── Soak: retained live-set floor stays flat ──────────────────────────────────
 
 
+# ci_gate despite being slow (~12 s): this is CI's only retained-memory leak
+# check, and its drift bound holds under either DEBUG_GC build.
 @pytest.mark.slow
 @pytest.mark.ci_gate
 @pytest.mark.sbmd_report(scenario="heap_live_set_floor_flat_sustained", metrics=["sbmd.js.heap.live_bytes"])

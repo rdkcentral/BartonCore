@@ -149,6 +149,8 @@ def test_exception_outcome_increments_correctly(
     _assert_no_js_exception_added(exceptions_before, metrics, "thrown-exception")
 
 
+# ci_gate despite being slow (~5 s): this is the only automated check that the
+# script watchdog fires and records outcome="timeout"; no unit test covers it.
 @pytest.mark.slow
 @pytest.mark.ci_gate
 @pytest.mark.sbmd_report(

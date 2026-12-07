@@ -943,10 +943,13 @@ def test_driver_load_scales_with_stub_drivers(hundred_driver_environment):
     )
 
     arena = metrics["sbmd.js.heap.arena_bytes"]["dataPoints"][0]["value"]
-    peak = metrics.get("sbmd.js.heap.peak_bytes", {}).get("dataPoints", [{}])[0].get("value", 0)
+    peak_dps = metrics.get("sbmd.js.heap.peak_bytes", {}).get("dataPoints", [])
+    peak = peak_dps[0]["value"] if peak_dps else None
     live_dps = metrics.get("sbmd.js.heap.live_bytes", {}).get("dataPoints", [])
     live = live_dps[0]["value"] if live_dps else None
-    gc_roots = _gauge_val(metrics, "sbmd.js.gc_roots")
+    # None when the build has no GC instrumentation (the gauge never exists),
+    # so the bound below is skipped instead of passing on a default 0.
+    gc_roots = _gauge_val(metrics, "sbmd.js.gc_roots") if gc_instrumented(metrics) else None
     per_driver_load = load_sum / load_count if load_count else 0
 
     print(f"\n  ── Driver scaling: +{_N_STUB_DRIVERS} stub drivers ──")
@@ -957,7 +960,8 @@ def test_driver_load_scales_with_stub_drivers(hundred_driver_environment):
     print(f"  bundle_load_ms (one-time):   {bundle:,.1f} ms")
     print(f"  load.failure:                {load_failures}")
     print(f"  gc_roots:                    {gc_roots}")
-    print(f"  heap peak:                   {peak:,} B ({peak / arena:.1%})")
+    if peak is not None:
+        print(f"  heap peak:                   {peak:,} B ({peak / arena:.1%})")
     if live is not None:
         print(f"  heap live (post-GC):         {live:,} B ({live / arena:.1%})")
 
@@ -1005,11 +1009,21 @@ def test_driver_load_scales_with_stub_drivers(hundred_driver_environment):
         f"cleared {_N_STUB_DRIVERS}."
     )
     # gc_roots must not scale with driver count — a registry that rooted per-driver
-    # objects would leak.  It is recorded only during handler runs, so 0 = not-yet-
-    # sampled (fine); any positive value must stay small/bounded, not ~driver-count.
-    assert gc_roots < 200, (
-        f"gc_roots is {gc_roots} with {registered} drivers registered — the root set "
-        f"appears to scale with driver count (expected small + flat)."
+    # objects would leak.  Any recorded value must stay small/bounded, not
+    # ~driver-count.  Only checked when the build has GC instrumentation.
+    if gc_roots is not None:
+        assert gc_roots < 200, (
+            f"gc_roots is {gc_roots} with {registered} drivers registered — the root set "
+            f"appears to scale with driver count (expected small + flat)."
+        )
+    else:
+        print("  gc_roots bound skipped: build has no GC instrumentation")
+
+    # peak_bytes is recorded at runtime init in every metrics build.
+    assert peak is not None, "sbmd.js.heap.peak_bytes has no datapoint"
+    assert peak <= arena, (
+        f"Peak heap use with {_N_STUB_DRIVERS} extra drivers ({peak:,} B) exceeds the "
+        f"{arena:,} B arena."
     )
     if live is not None:
         assert live < arena * _LIVE_OOM_THRESHOLD, (

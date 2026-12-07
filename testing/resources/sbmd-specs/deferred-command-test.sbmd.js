@@ -259,8 +259,7 @@ function executeThrowError(args) {
  *
  * NOTE: sbmd.js.exception is only for init/loading phases per the spec.
  * Timeout outcomes are captured solely by handler.outcome.
- * This handler takes ~5 s per call.  Tests using it must be marked
- * @pytest.mark.slow and excluded from the default CI run.
+ * This handler takes ~5 s per call.
  */
 function executeBusyLoop(args) {
     /* jshint ignore:start */

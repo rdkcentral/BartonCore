@@ -33,6 +33,8 @@ Beyond that, decide per test:
 | Heavy/scale scenario spinning up many matter.js subprocesses or generated drivers | No — cost, not correctness; a CI-gating decision for these is a separate tradeoff, not made here | Usually not needed — the existing scale tests already call `emit_report`/`emit_timeseries` directly |
 | Loose "did this go completely off the rails" sanity ceiling on a report-only test's metric, where the metric is a plain **count** confirmed independent of `DEBUG_GC` (e.g. `sbmd.js.gc_roots`, `sbmd.deferred.depth` on a non-runaway resource) | Worth considering — it's a build-independent hard assert once added | N/A — the test already self-reports; add a plain `assert` against a checked-in ceiling constant instead |
 
+The `slow` marker does not exclude a test from `ci_gate`. A slow test qualifies when its coverage justifies the CI time; say why in a comment above the test. Two such tests are gated today: the handler timeout test in `sbmd_failure_mode_metrics_test.py` (~5 s, the only check of `outcome="timeout"`) and the live-set soak in `sbmd_heap_gc_mutex_metrics_test.py` (~12 s, CI's only retained-memory leak check).
+
 ### Sanity-ceiling methodology (the fifth shape above)
 
 This is **not** the same as a regression gate — it's a generous bound meant to catch "something ran away," not "did this get slightly slower." Two examples exist today in `sbmd_metrics_report_test.py`: `_SANITY_CEILING_GC_ROOTS` and `_SANITY_CEILING_DEFERRED_DEPTH_TOGGLE`.
