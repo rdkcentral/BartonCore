@@ -136,6 +136,10 @@ def test_device_stays_readable_while_reconfiguring(
     Every cached resource whose last resource-updated arrived before the completion event, with none after it, must
     have had the stored value in that event: the reconfiguration's change events end with the stored value. (An event
     arriving after completion would be a later report, which the client applies anyway.)
+
+    This device's reconfiguration reports cached resources on its own (firmwareVersion, identifySeconds and
+    temperature), so the test doesn't arrange a change. It fails if no resource is compared, rather than pass without
+    checking anything.
     """
     client = default_environment.get_client()
 
@@ -221,7 +225,9 @@ def test_device_stays_readable_while_reconfiguring(
                 stored.props.value == value
             ), f"{uri}: last event {value!r}, stored {stored.props.value!r}"
 
-        assert compared > 0, "no cached resource was reported during the reconfiguration"
+        assert (
+            compared > 0
+        ), "no cached resource was compared, so the test checked nothing; the reconfiguration normally reports several"
     finally:
         client.disconnect(updated_handler)
         client.disconnect(completed_handler)
