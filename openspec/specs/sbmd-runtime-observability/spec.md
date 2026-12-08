@@ -152,7 +152,7 @@ The SBMD runtime SHALL record the total wall-clock time to discover, load, and r
 - **THEN** `sbmd.driver.registration.total_ms` contains exactly one observation covering the entire pass, independent of how many directories or individual drivers were involved
 
 ### Requirement: SBMD bundle load time tracking
-The SBMD runtime SHALL record the one-time cost of loading the SBMD utilities bundle and injecting the capture function into the shared JS context as a histogram named `sbmd.driver.bundle_load_ms`. This SHALL be recorded exactly once, the first time `SbmdFactory::RegisterDriversFromDirectory` finds the runtime not yet ready (`runtimeReady == false`), and SHALL NOT be recorded again on subsequent calls once the runtime is ready.
+The SBMD runtime SHALL record the one-time cost of loading the SBMD utilities bundle and injecting the capture function into the shared JS context as a histogram named `sbmd.driver.bundle_load_ms`. This SHALL be recorded exactly once, when `SbmdFactory::RegisterDriversFromDirectory` successfully loads the bundle and injects the capture function, and SHALL NOT be recorded again on subsequent calls once the runtime is ready. A failed load is not recorded: it is logged and makes driver registration, and Matter subsystem startup, fail.
 
 #### Scenario: Bundle load recorded on first registration pass
 - **WHEN** the SBMD runtime is initialized and its first driver-registration pass loads the utilities bundle
