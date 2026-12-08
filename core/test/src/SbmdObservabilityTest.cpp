@@ -323,14 +323,26 @@ namespace
 // Test fixture
 // ---------------------------------------------------------------------------
 
+// One observability backend for the whole test process. observabilityShutdown()
+// detaches every instrument from the registry, and the runtime's metric handles
+// are created once per process, so initializing and shutting it down per suite
+// would leave every suite after the first reading the runtime metrics as absent.
+class ObservabilityEnvironment : public ::testing::Environment
+{
+public:
+    void SetUp() override { observabilityInit(); }
+
+    void TearDown() override { observabilityShutdown(); }
+};
+
+[[maybe_unused]] static ::testing::Environment *const observabilityEnvironment =
+    ::testing::AddGlobalTestEnvironment(new ObservabilityEnvironment);
+
 class SbmdObservabilityTest : public ::testing::Test
 {
 public:
     static void SetUpTestSuite()
     {
-        // Initialize observability backend first
-        observabilityInit();
-
         ASSERT_TRUE(MQuickJsRuntime::Instance().Initialize(512 * 1024));
         // The unit tests drive the shared context from the test thread and never use the idle
         // heap sampler; stop it so it can't walk GC-root lists while a test changes them.
@@ -359,7 +371,6 @@ public:
         testDriver.reset();
 
         MQuickJsRuntime::Instance().Shutdown();
-        observabilityShutdown();
     }
 
 protected:
@@ -745,11 +756,6 @@ TEST_F(SbmdObservabilityTest, HandlerExceptionDoesNotIncrementJsExceptionCounter
 
 class SbmdRuntimeReinitTest : public ::testing::Test
 {
-public:
-    static void SetUpTestSuite() { observabilityInit(); }
-
-    static void TearDownTestSuite() { observabilityShutdown(); }
-
 protected:
     static void InitRuntime()
     {
