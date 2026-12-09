@@ -43,4 +43,7 @@ add_executable(testZhalLib EXCLUDE_FROM_ALL ${SOURCES})
 # add library dependencies for this test-binary
 target_link_libraries(testZhalLib zhal pthread)
 bcore_target_warnings(testZhalLib)
-target_include_directories(testZhalLib PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+target_include_directories(testZhalLib PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/../src)
+
+# zhalImplUnitTest.c includes glib.h
+bcore_configure_glib()

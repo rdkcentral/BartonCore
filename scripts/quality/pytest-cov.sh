@@ -37,6 +37,7 @@ python3 -c 'import pytest_cov' 2>/dev/null || quality_finish blocked "missing to
 python3 -c 'import sys, gi; gi.require_version("GIRepository", "2.0"); from gi.repository import GIRepository; sys.exit(0 if GIRepository.Repository.get_default().enumerate_versions("BCore") else 1)' 2>/dev/null \
     || quality_finish blocked "BCore typelib not installed; run 'sudo cmake --build build --target install' (see scripts/ci/run_integration_tests.sh) in the same container first"
 
+rm -f "${REPORT_DIR}/coverage.xml" "${REPORT_DIR}/.coverage" "${REPORT_DIR}/.coverage".*
 set +e
 COVERAGE_FILE="${REPORT_DIR}/.coverage" testing/py_test.sh --cov --cov-report="xml:${REPORT_DIR}/coverage.xml" \
     --cov-report=term "$@" > "${REPORT_DIR}/pytest.log" 2>&1

@@ -758,7 +758,6 @@ core/src/zhal/c/test/src/zhalImplUnitTest.c: bugprone-reserved-identifier,cert-d
 core/src/zhal/c/test/src/zhalImplUnitTest.c: bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp: declaration uses identifier '__wrap_send', which is a reserved identifier
 core/src/zhal/c/test/src/zhalImplUnitTest.c: bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp: declaration uses identifier '__wrap_zhalNetworkTerm', which is a reserved identifier
 core/src/zhal/c/test/src/zhalImplUnitTest.c: bugprone-suspicious-include: suspicious #include of file with '.c' extension
-core/src/zhal/c/test/src/zhalImplUnitTest.c: clang-diagnostic-error: 'glib.h' file not found
 core/test/deviceDrivers/zigbee/zigbeeDriverCommonTest.c: bugprone-reserved-identifier,cert-dcl37-c,cert-dcl51-cpp: declaration uses identifier '__wrap_deviceServiceGetDevicesBySubsystem', which is a reserved identifier
 core/test/src/MatterDeviceEndpointMapTest.cpp: cert-err58-cpp: initialization of 'chipEnv' with static storage duration may throw an exception that cannot be caught
 core/test/src/ResultBuilderTest.cpp: bugprone-implicit-widening-of-multiplication-result: performing an implicit widening conversion to type 'size_t' (aka 'unsigned long') of a multiplication performed in type 'int'

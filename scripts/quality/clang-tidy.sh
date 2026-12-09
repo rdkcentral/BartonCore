@@ -51,6 +51,11 @@ set -e
 if [[ $rc -ne 0 ]] && ! grep -qE ': (warning|error): ' "$RAW"; then
     quality_finish error "run-clang-tidy exited $rc (see clang-tidy.stderr)"
 fi
+# A compiler error means a translation unit was not analyzed; never baseline it.
+if grep -qE '\[clang-diagnostic-error\]$' "$RAW"; then
+    grep -E '\[clang-diagnostic-error\]$' "$RAW" > "${REPORT_DIR}/compile-errors.txt"
+    quality_finish error "clang-tidy could not compile $(wc -l < "${REPORT_DIR}/compile-errors.txt") location(s) (compile-errors.txt)"
+fi
 
 # One key per distinct location. Paths are normalized first: the same header can
 # be reported through different include spellings (e.g. core/../api/...).

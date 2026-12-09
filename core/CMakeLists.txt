@@ -476,7 +476,13 @@ if (BCORE_GEN_GIR)
     configure_file(gen_pygobject_stubs.in gen_pygobject_stubs @ONLY)
 
     # We need to run gen_pygobject_stubs after install for it to work.
+    # The generator is a development helper (installed by docker/Dockerfile); skip
+    # it with a warning when absent, but fail the install if it runs and fails.
     install(CODE "
+        if (NOT EXISTS \"${GENERATE_DIR}\")
+            message(WARNING \"${GENERATE_DIR} not found; skipping pygobject stub generation\")
+            return()
+        endif()
         execute_process(COMMAND /bin/sh ${CMAKE_CURRENT_BINARY_DIR}/gen_pygobject_stubs RESULT_VARIABLE _bcoreStubsResult)
         if (NOT _bcoreStubsResult EQUAL 0)
             message(FATAL_ERROR \"gen_pygobject_stubs failed (\${_bcoreStubsResult}); see ${CMAKE_CURRENT_BINARY_DIR}/pygobject-stubs-generate-output.txt\")
