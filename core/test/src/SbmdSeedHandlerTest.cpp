@@ -22,19 +22,19 @@
 //------------------------------ tabstop = 4 ----------------------------------
 
 /*
- * Cold-cache seed-handler regression tests.
+ * Seed-handler tests for the shipped door-lock, contact-sensor, and
+ * water-leak drivers.
  *
- * Loads and activates the real door-lock, contact-sensor, and water-leak
- * driver specs, then invokes their actual `seed` handlers through the
- * production arg-building and supplement-attaching path
- * (BuildResourceArgs + PrefetchSupplements + AddSupplements + InvokeHandler).
+ * Loads and activates the real driver specs, then invokes their actual `seed`
+ * handlers through the production arg-building and supplement-attaching path
+ * (BuildResourceArgs + PrefetchSupplements + AddSupplements + InvokeHandler),
+ * so the tests run the shipped handlers rather than copied handler strings
+ * that can drift.
  *
- * The seeds re-run on every synchronize/reconnect. When the backing attribute
- * is unavailable (a cold attribute cache), each seed must preserve the
- * existing resource value rather than overwrite it with the commission
- * default; otherwise a locked door is reported unlocked, or a live fault is
- * cleared. These tests guard that behavior against the shipped handlers (no
- * copied handler strings that can drift).
+ * Covers the attribute-to-resource mapping, that a seed whose attribute is
+ * unavailable (or null, for the nullable LockState) leaves its resource
+ * unchanged instead of guessing, and that the door-lock fault seeds (no
+ * backing attribute) preserve a live fault when they re-run on synchronize.
  */
 
 #include "SbmdDriverTestBase.h"
@@ -90,15 +90,17 @@ namespace
         }
 
         // Invoke a resource's production seed handler through the real arg-building
-        // and supplement-attaching path, returning the value of the first
-        // updateResource op. attrValue == nullopt models a cold attribute cache.
-        std::string SeedUpdateValue(const SbmdDriver &driver,
-                                    const std::string &endpointId,
-                                    const std::string &resourceId,
-                                    const std::string &attrAlias,
-                                    const std::optional<std::string> &attrValue,
-                                    const std::string &resourceKey,
-                                    const std::optional<std::string> &resourceValue)
+        // and supplement-attaching path. Returns the value of the first updateResource
+        // op, or nullopt when the seed writes nothing. attrValue == nullopt models an
+        // attribute missing from the cache; resourceValue is the resource's existing
+        // value for seeds that declare it as a supplement.
+        std::optional<std::string> SeedUpdateValue(const SbmdDriver &driver,
+                                                   const std::string &endpointId,
+                                                   const std::string &resourceId,
+                                                   const std::string &attrAlias,
+                                                   const std::optional<std::string> &attrValue,
+                                                   const std::string &resourceKey = "",
+                                                   const std::optional<std::string> &resourceValue = std::nullopt)
         {
             std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
             auto *ctx = Ctx();
@@ -108,7 +110,7 @@ namespace
             if (resource == nullptr || !resource->seed.has_value())
             {
                 ADD_FAILURE() << "No seed handler for " << endpointId << "/" << resourceId;
-                return "";
+                return std::nullopt;
             }
 
             // Root the handler: the arg-building/supplement calls below allocate, and
@@ -136,7 +138,7 @@ namespace
             if (!result.has_value())
             {
                 ADD_FAILURE() << "Seed handler returned no result for " << endpointId << "/" << resourceId;
-                return "";
+                return std::nullopt;
             }
 
             for (const auto &op : result->ops)
@@ -147,8 +149,7 @@ namespace
                 }
             }
 
-            ADD_FAILURE() << "Seed produced no updateResource op for " << endpointId << "/" << resourceId;
-            return "";
+            return std::nullopt;
         }
     };
 
@@ -160,44 +161,39 @@ namespace
     // Door lock `locked` seed
     // ------------------------------------------------------------------------
 
-    TEST_F(SbmdSeedHandlerTest, DoorLockPreservesLockedWhenLockStateUnavailable)
+    TEST_F(SbmdSeedHandlerTest, DoorLockLockStateUnavailableLeavesLockedUnchanged)
     {
-        // Cold cache on a re-seed must not report a physically locked door as unlocked.
-        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::nullopt, "1/locked", "true"), "true");
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::nullopt), std::nullopt);
     }
 
-    TEST_F(SbmdSeedHandlerTest, DoorLockDefaultsUnlockedAtCommission)
+    TEST_F(SbmdSeedHandlerTest, DoorLockNullLockStateLeavesLockedUnchanged)
     {
-        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::nullopt, "1/locked", std::nullopt),
-                  "false");
+        // LockState is nullable; null (TLV byte 0x14) means the lock does not know its state.
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("FA==")), std::nullopt);
     }
 
-    TEST_F(SbmdSeedHandlerTest, DoorLockUnlockedAttributeOverridesExistingLocked)
+    TEST_F(SbmdSeedHandlerTest, DoorLockLockedMapsToLocked)
     {
-        // LockState present (Unlocked = 2; TLV bytes 0x04 0x02) wins over existing "true".
-        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAI="), "1/locked", "true"),
-                  "false");
+        // LockState Locked (1; TLV bytes 0x04 0x01) maps to "true".
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAE=")), "true");
     }
 
-    TEST_F(SbmdSeedHandlerTest, DoorLockLockedAttributeOverridesExistingUnlocked)
+    TEST_F(SbmdSeedHandlerTest, DoorLockUnlockedMapsToUnlocked)
     {
-        // LockState present (Locked = 1; TLV bytes 0x04 0x01) wins over existing "false".
-        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAE="), "1/locked", "false"),
-                  "true");
+        // LockState Unlocked (2; TLV bytes 0x04 0x02) maps to "false".
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAI=")), "false");
     }
 
     TEST_F(SbmdSeedHandlerTest, DoorLockNotFullyLockedMapsToUnlocked)
     {
         // LockState NotFullyLocked (0; TLV bytes 0x04 0x00) maps to "false".
-        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAA="), "1/locked", "true"),
-                  "false");
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAA=")), "false");
     }
 
     TEST_F(SbmdSeedHandlerTest, DoorLockUnlatchedMapsToUnlocked)
     {
         // LockState Unlatched (3; TLV bytes 0x04 0x03) maps to "false".
-        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAM="), "1/locked", "true"),
-                  "false");
+        EXPECT_EQ(SeedUpdateValue(*doorLock, "1", "locked", "lockState", std::string("BAM=")), "false");
     }
 
     // ------------------------------------------------------------------------
@@ -226,46 +222,44 @@ namespace
     }
 
     // ------------------------------------------------------------------------
-    // Contact sensor `faulted` seed (fail-safe default: faulted)
+    // Contact sensor `faulted` seed
     // ------------------------------------------------------------------------
 
-    TEST_F(SbmdSeedHandlerTest, ContactPreservesFaultedWhenStateValueUnavailable)
+    TEST_F(SbmdSeedHandlerTest, ContactStateValueUnavailableLeavesFaultedUnchanged)
     {
-        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::nullopt, "1/faulted", "false"), "false");
+        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::nullopt), std::nullopt);
     }
 
-    TEST_F(SbmdSeedHandlerTest, ContactFailsSafeToFaultedAtCommission)
+    TEST_F(SbmdSeedHandlerTest, ContactClosedMapsToNotFaulted)
     {
-        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::nullopt, "1/faulted", std::nullopt),
-                  "true");
+        // StateValue true (closed; TLV byte 0x09) maps to "false".
+        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::string("CQ==")), "false");
     }
 
-    TEST_F(SbmdSeedHandlerTest, ContactStateValuePresentOverridesExisting)
+    TEST_F(SbmdSeedHandlerTest, ContactOpenMapsToFaulted)
     {
-        // StateValue closed (true; TLV byte 0x09) maps to not-faulted, overriding existing "true".
-        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::string("CQ=="), "1/faulted", "true"),
-                  "false");
+        // StateValue false (open; TLV byte 0x08) maps to "true".
+        EXPECT_EQ(SeedUpdateValue(*contact, "1", "faulted", "stateValue", std::string("CA==")), "true");
     }
 
     // ------------------------------------------------------------------------
-    // Water leak `faulted` seed (fail-safe default: not faulted)
+    // Water leak `faulted` seed
     // ------------------------------------------------------------------------
 
-    TEST_F(SbmdSeedHandlerTest, WaterLeakPreservesFaultedWhenStateValueUnavailable)
+    TEST_F(SbmdSeedHandlerTest, WaterLeakStateValueUnavailableLeavesFaultedUnchanged)
     {
-        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::nullopt, "1/faulted", "true"), "true");
+        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::nullopt), std::nullopt);
     }
 
-    TEST_F(SbmdSeedHandlerTest, WaterLeakDefaultsNotFaultedAtCommission)
+    TEST_F(SbmdSeedHandlerTest, WaterLeakWetMapsToFaulted)
     {
-        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::nullopt, "1/faulted", std::nullopt),
-                  "false");
+        // StateValue true (water detected; TLV byte 0x09) maps to "true".
+        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::string("CQ==")), "true");
     }
 
-    TEST_F(SbmdSeedHandlerTest, WaterLeakStateValuePresentOverridesExisting)
+    TEST_F(SbmdSeedHandlerTest, WaterLeakDryMapsToNotFaulted)
     {
-        // StateValue water-present (true; TLV byte 0x09) maps to faulted, overriding existing "false".
-        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::string("CQ=="), "1/faulted", "false"),
-                  "true");
+        // StateValue false (dry; TLV byte 0x08) maps to "false".
+        EXPECT_EQ(SeedUpdateValue(*waterLeak, "1", "faulted", "stateValue", std::string("CA==")), "false");
     }
 } // namespace

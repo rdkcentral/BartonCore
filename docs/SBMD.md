@@ -474,10 +474,7 @@ endpoints: {
   modes: ["read"],
   seed: {
     supplements: {
-      // Also read the resource's own value so the seed can preserve it when
-      // the attribute is unavailable on a reconnect (see "Re-seed safety").
       attributes: ["lockState"],
-      resources: ["1/locked"],
     },
     handler: seedLockedResource,
   },
@@ -490,7 +487,7 @@ endpoints: {
 | `modes` | string[] | no | Access modes. See below. |
 | `prerequisites` | string[] | no | Alias names that must be satisfied before the resource is created (see [4.3 Aliases](#43-aliases)). Default: none (always created). |
 | `optional` | boolean | no | Controls behavior when `prerequisites` are not met. If `false` (default), commissioning **fails**. If `true`, the resource is **silently skipped**. Has no effect without `prerequisites`. |
-| `seed` | object \| function | no | Initialization handler; re-runs on device discovery and on every synchronize/reconnect. See **Re-seed safety** below. |
+| `seed` | object \| function | no | Initialization handler, run on device discovery and on every synchronize (each Barton startup and each reconnect). |
 | `read` | object \| function | no | Read handler (for readable resources). |
 | `write` | object \| function | no | Write handler. Object form `{ supplements, handler }` for pre-fetched data; bare function otherwise. |
 | `execute` | object \| function | no | Execute handler (for `type: "function"` resources). Object form `{ supplements, handler }` for pre-fetched data; bare function otherwise. |
@@ -552,27 +549,21 @@ so `modes` is not needed. You may still include opt-out modes such as
 **Seed vs Read**
 
 - `seed` runs when the device is first discovered **and** on every
-  synchronize/reconnect (including each Barton startup), to synchronize the
+  synchronize (each Barton startup and each reconnect), to synchronize the
   resource value from device attributes (missed events during downtime may have
-  left the cached value stale). After seeding, reads return the cached value and
-  do not invoke a handler.
+  left the cached value stale). A synchronize runs only after the device's
+  subscription has delivered its first report, so attribute supplements are
+  populated; after a reconnect they can briefly hold the pre-outage values, and
+  the attribute handlers apply the device's next report. A supplement can still
+  decode to `null` when the attribute is nullable and the device reports null
+  (for example, a door lock's `LockState` when the lock does not know its
+  state), so handle `null` explicitly rather than mapping it to a default.
+  After seeding, reads return the cached value and do not invoke a handler.
 
-  **Re-seed safety:** because `seed` re-runs on reconnect, an attribute
-  supplement MAY be `null` when the subscription cache has not yet been
-  repopulated (a cold cache). A seed that maps a missing attribute straight to a
-  default can clobber a still-valid value — e.g. report a locked door as
-  unlocked, or clear a live fault. When the backing attribute is unavailable,
-  also read the resource's own current value (via `supplements.resources`) and
-  preserve it, falling back to the default only at commission when no value
-  exists yet. The door-lock `locked` seed and the sensor `faulted` seeds use
-  this pattern.
-
-  Preserving is a **deliberate tradeoff**: the preserved value can be briefly
-  stale (e.g. a door unlocked during downtime reports `locked="true"`) until the
-  first attribute report repopulates the cache — typically within seconds on a
-  healthy reconnect, longer if the device is unreachable. Preserve is still the
-  safe choice because the opposite error (reporting a locked door as unlocked,
-  or clearing a live fault) is the dangerous one.
+  Because `seed` re-runs on every synchronize, a seed for a resource with no
+  backing attribute (for example, a fault set only by events) must not reset it
+  to a default each time. Read the resource's own value via
+  `supplements.resources` and keep it when present.
 - `read` runs on **every** read request. Use this for resources that must
   always fetch a fresh value from the device.
 
@@ -768,7 +759,7 @@ with the originating handler. They receive the following additional fields:
 
 | Handler type | Trigger field | Typical use |
 |---|---|---|
-| `seed` handler | `args.resource` | Resource initialization from device attributes (re-runs on discovery and every synchronize/reconnect; see **Re-seed safety**). |
+| `seed` handler | `args.resource` | Resource initialization from device attributes (runs on discovery and on every synchronize). |
 | `read` handler | `args.resource` | Fetch fresh value for a resource read. |
 | `write` handler | `args.resource` | Translate a Barton write into a Matter attribute write or command. |
 | `execute` handler | `args.resource` | Translate a Barton execute into a Matter command invoke. |
@@ -1761,9 +1752,6 @@ SbmdDriver({
           seed: {
             supplements: {
               attributes: ["lockState"],
-              // Also read the resource's own value so the seed can preserve it
-              // when lockState is unavailable on a reconnect (see "Re-seed safety").
-              resources: [EP_LOCK + "/" + RES_LOCKED],
             },
             handler: seedLockedResource,
           },
@@ -1884,23 +1872,15 @@ function seedLockedResource(args) {
   var tlvBase64 = args.supplements.attributes.lockState;
   var value = tlvBase64 !== null ? Sbmd.Tlv.decode(tlvBase64) : null;
 
-  // LockState: 1 = Locked. This seed re-runs on every synchronize/reconnect, so
-  // when lockState is uncached (cold cache) preserve the existing value rather
-  // than reporting a locked door as unlocked; default to "false" only at
-  // commission when no value exists yet (see "Re-seed safety").
-  var locked;
-
-  if (value === 1) {
-    locked = "true";
-  } else if (value !== null && value !== undefined) {
-    locked = "false";
-  } else {
-    var existing = args.supplements.resources[EP_LOCK + "/" + RES_LOCKED];
-    locked = (existing !== null && existing !== undefined) ? existing : "false";
+  // Leave locked unchanged rather than guess if lockState is unavailable or
+  // null (LockState is nullable: null means the lock does not know its state).
+  if (value === null || value === undefined) {
+    return Sbmd.result().success();
   }
 
+  // LockState: 1 = Locked.
   return Sbmd.result()
-    .dataModel.updateResource(EP_LOCK, RES_LOCKED, locked)
+    .dataModel.updateResource(EP_LOCK, RES_LOCKED, (value === 1) ? "true" : "false")
     .success();
 }
 

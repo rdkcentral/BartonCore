@@ -689,58 +689,50 @@ namespace
     }
 
     // ================================================================
-    // Generic preserve-on-unknown supplement plumbing.
+    // Resource-supplement plumbing for a seed with no backing attribute.
     // Exercises the invoker/supplement path for a seed-style handler that
-    // keeps an existing resource value when its attribute supplement is
-    // unavailable. This uses a representative handler string, NOT the shipped
-    // driver code: the production door-lock / contact-sensor / water-leak seed
+    // keeps its resource's existing value and defaults only when none exists,
+    // the pattern the door-lock fault seeds use. This uses a representative
+    // handler string, NOT the shipped driver code: the production seed
     // handlers are covered end-to-end in SbmdSeedHandlerTest.cpp.
     // ================================================================
 
     namespace
     {
-        constexpr const char *kFaultSeedHandler =
+        constexpr const char *kKeepExistingSeedHandler =
             "(function(args) {"
-            "  var tlv = args.supplements.attributes.stateValue;"
-            "  var value = tlv !== null ? Sbmd.Tlv.decode(tlv) : null;"
-            "  var faulted;"
-            "  if (value === true) { faulted = 'false'; }"
-            "  else if (value === false) { faulted = 'true'; }"
-            "  else {"
-            "    var existing = args.supplements.resources['1/faulted'];"
-            "    faulted = (existing !== null && existing !== undefined) ? existing : 'true';"
-            "  }"
+            "  var existing = args.supplements.resources['1/jammed'];"
+            "  var value = (existing !== null && existing !== undefined) ? existing : 'false';"
             "  return Sbmd.result()"
-            "    .dataModel.updateResource('1', 'faulted', faulted)"
+            "    .dataModel.updateResource('1', 'jammed', value)"
             "    .success();"
             "})";
     }
 
-    TEST_F(SbmdHandlerInvokerTest, FaultSeedPreservesExistingWhenStateValueUnavailable)
+    TEST_F(SbmdHandlerInvokerTest, KeepExistingSeedKeepsResourceValue)
     {
         auto hctx = MakeContext();
 
         std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
 
-        SafeJSValue handler(Ctx(), EvalFunc(kFaultSeedHandler));
+        SafeJSValue handler(Ctx(), EvalFunc(kKeepExistingSeedHandler));
         ASSERT_FALSE(JS_IsException(handler.Get()));
 
-        SafeJSValue args = SbmdHandlerInvoker::BuildResourceArgs(Ctx(), hctx, "faulted", std::nullopt);
+        SafeJSValue args = SbmdHandlerInvoker::BuildResourceArgs(Ctx(), hctx, "jammed", std::nullopt);
 
         SbmdSupplements sup;
-        sup.attributes = {"stateValue"};
-        sup.resources = {"1/faulted"};
+        sup.resources = {"1/jammed"};
 
-        // StateValue cache miss, but the resource already holds "false" (healthy sensor).
+        // Re-seed: the resource already holds a live fault.
         FetchAndAddSupplements(
             Ctx(),
             args,
             sup,
             [](const std::string &) { return std::nullopt; },
             [](const std::string &path) -> std::optional<std::string> {
-                if (path == "1/faulted")
+                if (path == "1/jammed")
                 {
-                    return "false";
+                    return "true";
                 }
 
                 return std::nullopt;
@@ -754,26 +746,25 @@ namespace
         SbmdHandlerInvoker::ExecuteOps(hctx, result->ops);
 
         ASSERT_EQ(g_updateResourceCalls.size(), 1u);
-        EXPECT_EQ(g_updateResourceCalls[0].resourceId, "faulted");
-        EXPECT_EQ(g_updateResourceCalls[0].value, "false"); // preserved, not clobbered to "true"
+        EXPECT_EQ(g_updateResourceCalls[0].resourceId, "jammed");
+        EXPECT_EQ(g_updateResourceCalls[0].value, "true"); // kept, not reset to "false"
     }
 
-    TEST_F(SbmdHandlerInvokerTest, FaultSeedFailsSafeWhenStateValueAndResourceUnavailable)
+    TEST_F(SbmdHandlerInvokerTest, KeepExistingSeedDefaultsWhenResourceHasNoValue)
     {
         auto hctx = MakeContext();
 
         std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
 
-        SafeJSValue handler(Ctx(), EvalFunc(kFaultSeedHandler));
+        SafeJSValue handler(Ctx(), EvalFunc(kKeepExistingSeedHandler));
         ASSERT_FALSE(JS_IsException(handler.Get()));
 
-        SafeJSValue args = SbmdHandlerInvoker::BuildResourceArgs(Ctx(), hctx, "faulted", std::nullopt);
+        SafeJSValue args = SbmdHandlerInvoker::BuildResourceArgs(Ctx(), hctx, "jammed", std::nullopt);
 
         SbmdSupplements sup;
-        sup.attributes = {"stateValue"};
-        sup.resources = {"1/faulted"};
+        sup.resources = {"1/jammed"};
 
-        // Commission: no cached StateValue and no existing resource value -> fail safe.
+        // Commission: the resource has no value yet.
         FetchAndAddSupplements(
             Ctx(),
             args,
@@ -789,7 +780,7 @@ namespace
         SbmdHandlerInvoker::ExecuteOps(hctx, result->ops);
 
         ASSERT_EQ(g_updateResourceCalls.size(), 1u);
-        EXPECT_EQ(g_updateResourceCalls[0].value, "true"); // commission fail-safe to faulted
+        EXPECT_EQ(g_updateResourceCalls[0].value, "false"); // commission default
     }
 
     // ================================================================

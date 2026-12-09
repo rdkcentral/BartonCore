@@ -177,8 +177,8 @@ def test_locked_resource_seeded_on_synchronize(default_environment, matter_door_
     Both the LockState attribute report and the synchronize re-seed set locked
     to "false" here, and the attribute report usually lands first, so this test
     does not prove the re-seed ran. SbmdSeedHandlerTest covers the seed's
-    mapping and its cold-cache preserve; test_fault_resource_preserved_across_synchronize
-    waits for the re-seed itself.
+    mapping; test_fault_resource_preserved_across_synchronize waits for the
+    re-seed itself.
 
     goOffline abruptly kills all Matter sessions via initiateForceClose()
     without sending any Matter messages (no SessionClose, no StatusReport).

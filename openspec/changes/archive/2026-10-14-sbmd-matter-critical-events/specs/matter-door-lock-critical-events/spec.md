@@ -43,7 +43,7 @@ The door lock SBMD driver SHALL subscribe to and handle `LockOperation` events (
 - LockOperationType 0x04 (Unlatch) → `locked = "false"`, clear `tampered`, `invalidCodeEntryLimit`, and if OperationSource == 0x01 (Manual) also clear `jammed`
 - Other operation types → no-op
 
-The door lock driver SHALL retain the `attributeHandlers.handleLockState` live-update handler alongside the `LockOperation` event handler. Both update `locked`; because `LockOperation` is not CRITICAL for all operations (a Lock MAY be INFO) and `LockState` is the mandatory attribute, the attribute path is the reliable baseline. Duplicate resource-changed events are not produced because same-value resource updates are suppressed downstream. The `seed` handler establishes the initial `locked` state at commission and re-establishes it from `LockState` on each synchronize/reconnect. Because `SeedInitialResourceValues` re-runs on every reconnect and `LockState` MAY be unavailable then (cold attribute cache), the seed SHALL preserve the existing `locked` value when `LockState` is unavailable rather than defaulting to `"false"`, so a physically locked door is never reported as unlocked; it falls back to `"false"` only at commission when no value exists yet.
+The door lock driver SHALL retain the `attributeHandlers.handleLockState` live-update handler alongside the `LockOperation` event handler. Both update `locked`; because `LockOperation` is not CRITICAL for all operations (a Lock MAY be INFO) and `LockState` is the mandatory attribute, the attribute path is the reliable baseline. Duplicate resource-changed events are not produced because same-value resource updates are suppressed downstream. The `seed` handler establishes the initial `locked` state from `LockState` at commission and re-establishes it on each synchronize. A synchronize runs only after the device's subscription has delivered its first report, so `LockState` is expected to be cached. `LockState` is nullable (a lock reports null when it does not know its state, for example after a power cycle); if it is unavailable or null, the seed SHALL leave `locked` unchanged rather than guess a value, matching the `handleLockState` attribute handler.
 
 On a `LockOperation`, the driver SHALL attach `{ source, userId }` metadata to the `locked` resource update, mapping Matter `OperationSourceEnum` to the canonical `DOORLOCK_PROFILE_LOCKED_SOURCE_*` string and including `UserIndex` (TLV tag 2) when present.
 
@@ -73,9 +73,9 @@ On a `LockOperation`, the driver SHALL attach `{ source, userId }` metadata to t
 - **WHEN** a `LockOperation` event is received and OperationSource != 0x01 (Manual)
 - **THEN** the `jammed` resource SHALL NOT be updated
 
-#### Scenario: Cold-cache reconnect preserves locked state
-- **WHEN** the `locked` seed re-runs on a synchronize/reconnect, `locked` already has a value, and `LockState` is unavailable (cold attribute cache)
-- **THEN** the `locked` resource SHALL retain its existing value rather than being set to `"false"`
+#### Scenario: Unavailable or null LockState leaves locked unchanged
+- **WHEN** the `locked` seed runs and `LockState` is unavailable or null
+- **THEN** the seed SHALL NOT update the `locked` resource
 
 ---
 

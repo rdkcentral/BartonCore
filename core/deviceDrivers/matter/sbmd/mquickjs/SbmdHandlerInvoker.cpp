@@ -298,9 +298,9 @@ namespace barton
         // Contract: every supplement a driver DECLARES is materialized as a JS property on
         // args.supplements at handler invocation. The declaration -- not the fetched data --
         // is the source of truth, so a declared key is always defined: it holds the fetched
-        // value when available, otherwise null. This holds even when a fetcher returned nothing
-        // (e.g. attribute supplements with no device) or a fetch bug failed to populate it.
-        // Categories and keys that were not declared are omitted.
+        // value when available, otherwise null. This holds even when the prefetch was skipped
+        // (e.g. no device) or a fetch bug failed to populate it. Categories and keys that were
+        // not declared are omitted.
         bool anyDeclared = !declared.attributes.empty() || !declared.resources.empty() ||
                            !declared.persistentData.empty() || !declared.transientData.empty();
 
