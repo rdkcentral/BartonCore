@@ -47,6 +47,9 @@ import pytest
 
 logger = logging.getLogger(__name__)
 
+# The mock ZHAL server listens on TCP; the Barton client defaults to a Unix domain socket.
+os.environ.setdefault("ZHAL_ENDPOINT", "tcp:127.0.0.1:18443")
+
 def pytest_configure(config):
     """Register custom markers."""
     config.addinivalue_line(
