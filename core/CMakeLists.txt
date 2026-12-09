@@ -433,9 +433,18 @@ if (BCORE_GEN_GIR)
     set(GENERATE_DIR /usr/bin/pygobject-stubs)
     set(OUTPUT_FILE ${CMAKE_CURRENT_BINARY_DIR}/pygobject-stubs-generate-output.txt)
 
+    # Clang's runtime libraries carry the target architecture in their names.
+    if (CMAKE_SYSTEM_PROCESSOR MATCHES "^i.86$")
+        set(_bcoreClangRtArch i386)
+    elseif (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+        set(_bcoreClangRtArch aarch64)
+    else()
+        set(_bcoreClangRtArch ${CMAKE_SYSTEM_PROCESSOR})
+    endif()
+
     if (BCORE_BUILD_WITH_ASAN)
         if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so)")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-${_bcoreClangRtArch}.so)")
         elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libasan.so)")
         endif()
@@ -449,7 +458,7 @@ if (BCORE_GEN_GIR)
         # TSan-instrumented libraries need the TSan runtime in the
         # uninstrumented python3 process that imports them.
         if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.tsan-x86_64.so)")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.tsan-${_bcoreClangRtArch}.so)")
         elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libtsan.so)")
         endif()
@@ -458,7 +467,7 @@ if (BCORE_GEN_GIR)
         # Clang does not link the UBSan runtime into shared libraries, so the
         # python3 process importing them needs it preloaded (as py_test.sh does).
         if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.ubsan_standalone-x86_64.so)")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.ubsan_standalone-${_bcoreClangRtArch}.so)")
         elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libubsan.so)")
         endif()

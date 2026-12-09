@@ -89,7 +89,7 @@ Pass these with `-D` to cmake or appended to `./build.sh`:
 | `BCORE_BUILD_WITH_UBSAN` | OFF | Undefined Behavior Sanitizer (combinable with ASAN) |
 | `BCORE_BUILD_WITH_TSAN` | OFF | Thread Sanitizer (configure error if combined with ASAN) |
 | `BCORE_WERROR` | OFF | Treat warnings in first-party code as errors |
-| `BCORE_MATTER_INSTALL_DIR` | `<build>/matter-install` | Matter SDK install location (presets share one per sanitizer flavor) |
+| `BCORE_MATTER_INSTALL_DIR` | `<build>/matter-install` | Matter SDK install location (presets share one per sanitizer flavor). `build-matter.sh` only deletes an install dir containing the `.barton-matter-install` marker it writes; installs created before that change have no marker, so delete them once by hand (e.g. `rm -rf build/matter build/matter-install`) before rebuilding Matter. |
 | `BCORE_GEN_GIR` | OFF | Generate GObject Introspection files (enabled by the dev profile) |
 | `BCORE_TEST_COVERAGE` | OFF | Enable code coverage |
 | `BCORE_MATTER_VALIDATE_SCHEMAS` | ON | Validate SBMD specs during build |

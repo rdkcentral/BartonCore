@@ -108,6 +108,10 @@ The main build context is `docker/`. The Python tools are declared in the repo-r
 
 The system pip in the image is 24.0, and `pip install --group` requires pip 25.1 or newer. The stage creates a throwaway venv, installs a hash-pinned pip into it (`ARG BOOTSTRAP_PIP_VERSION` and `ARG BOOTSTRAP_PIP_SHA256`), and uses it with `--python /usr/bin/python3 --break-system-packages` to install the `quality` group into the system interpreter, where the system `pytest` can load `pytest-cov`. The venv is removed in the same layer, and the system pip is left unchanged.
 
+### Matter install marker
+
+`build-matter.sh` writes `.barton-matter-install` into a Matter install directory after a successful build, and only removes an install directory that carries this marker. Installs created before the marker existed are refused with a message; delete them once by hand (for example `rm -rf build/matter build/matter-install`, and `build/matter-noasan` / `build/matter-release` for preset installs) and rebuild.
+
 ### Updating pins
 
 1. apt packages: find the new version with `apt-cache policy <package>` inside the image and update the matching `ARG`. The packages are `apt-mark hold`-ed so the `apt-get upgrade` in `dev_builder` cannot replace them; if a newer LLVM point release lands, a later install that needs it (e.g. `clangd`) fails until `CLANG_TIDY_VERSION` is bumped to match.

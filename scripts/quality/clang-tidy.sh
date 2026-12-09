@@ -52,11 +52,28 @@ if [[ $rc -ne 0 ]] && ! grep -qE ': (warning|error): ' "$RAW"; then
     quality_finish error "run-clang-tidy exited $rc (see clang-tidy.stderr)"
 fi
 
-grep -E '^/.*:[0-9]+:[0-9]+: (warning|error): .*\[[^]]+\]$' "$RAW" \
-    | sed -E "s|^${QUALITY_ROOT}/||" \
-    | LC_ALL=C sort -u \
-    | sed -E "s|^([^:]+):[0-9]+:[0-9]+: (warning\|error): (.*) \[([^]]+)\]$|\1: \4: \3|" \
-    | LC_ALL=C sort > "${REPORT_DIR}/findings.txt" || true
+# One key per distinct location. Paths are normalized first: the same header can
+# be reported through different include spellings (e.g. core/../api/...).
+python3 - "$RAW" "$QUALITY_ROOT" <<'PY' | LC_ALL=C sort > "${REPORT_DIR}/findings.txt"
+import os
+import re
+import sys
+
+LINE = re.compile(r"^(/[^:]+):(\d+):(\d+): (?:warning|error): (.*) \[([^\]]+)\]$")
+root = sys.argv[2] + os.sep
+seen = set()
+with open(sys.argv[1], encoding="utf-8", errors="replace") as f:
+    for line in f:
+        m = LINE.match(line.rstrip("\n"))
+        if not m:
+            continue
+        path = os.path.normpath(m[1])
+        loc = (path, m[2], m[3], m[4], m[5])
+        if loc in seen:
+            continue
+        seen.add(loc)
+        print(f"{path.removeprefix(root)}: {m[5]}: {m[4]}")
+PY
 
 if quality_update_requested "$@"; then
     quality_write_baseline "${REPORT_DIR}/findings.txt" "$BASELINE" "clang-tidy baseline"

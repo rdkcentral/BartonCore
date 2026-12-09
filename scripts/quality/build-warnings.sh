@@ -23,7 +23,7 @@
 # ------------------------------ tabstop = 4 ----------------------------------
 
 # Compiler warnings from a clean build of the dev preset (first-party targets
-# carry -Wall -Wextra via bCoreWarnings). Findings are keyed as
+# get -Wall -Wextra from bcore_target_warnings()). Findings are keyed as
 # "<file>: <warning-flag>: <message>".
 
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

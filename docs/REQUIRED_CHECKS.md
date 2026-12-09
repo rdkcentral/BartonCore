@@ -74,6 +74,9 @@ Baseline updates must be called out in the pull request description with a reaso
 
 - **Sanitizers:** each report becomes one key (`<tool>: <kind>: <first first-party frame>`) and keys are compared as a set, not by count, because the number of reports varies between runs. A second leak or race whose first first-party frame matches a baselined key is not reported as new, and only the first first-party frame of a report is keyed (for a TSan race, the second access stack is ignored). Failing tests are also keyed by name (`test-failed: <name>`), so a new race inside a test that already fails under the baseline is not reported separately. Read `sanitizers-<kind>/ctest.log` when touching code near baselined keys.
 - **Dependency health:** `pip-audit` audits the Python environment of the builder image (the integration-test and tooling packages), not BartonCore's C/C++ dependencies (glib, curl, openssl, mbedtls, Matter SDK, BartonCommon). The syft SBOM is generated for reference and is not scanned. Results come from the live PyPI/OSV advisory data, so the finding count can change with no code change; treat a new finding as a prompt to check whether an existing package gained an advisory.
+  - Packages installed from Ubuntu apt (`/usr/lib/python3/dist-packages`, e.g. pip, idna, lxml, markdown, pygments, soupsieve, wheel) keep their upstream version numbers when Ubuntu backports security fixes, so pip-audit can report advisories that are already patched; they are updated through the base image, not this repository.
+  - `setuptools==73.0.0` is pinned in `docker/Dockerfile` on purpose (v74+ removes distutils modules that gobject-introspection needs), so its advisories are accepted until that constraint is lifted.
+  - Packages this repository installs itself (the `quality` dependency group, including pinned transitive dependencies such as `filelock`) should be bumped rather than baselined.
 
 ## clang-tidy configuration
 
