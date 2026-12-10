@@ -98,7 +98,7 @@ The dev build enables Address Sanitizer. By default `py_test.sh` finds and prelo
 When the library was built with a different sanitizer preset (for example `ubsan` or `tsan`) or without sanitizers (`coverage`), pass the matching runtime:
 
 ```bash
-./testing/py_test.sh --sanitizer=asan|ubsan|tsan|none testing/
+./testing/py_test.sh --sanitizer=tsan testing/
 ```
 
 ## Error Recovery
