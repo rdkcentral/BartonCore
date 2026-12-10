@@ -240,8 +240,6 @@ namespace barton
             MQuickJsRuntime::Instance().CheckAndClearPendingException(ctx, &err);
             icError("handler threw exception: %s", err.c_str());
 
-            MQuickJsRuntime::Instance().GetMetrics().RecordJsException("invocation", outDriver);
-
             // Distinguish timeout from handler exception
             metrics.RecordOutcome(outDriver, outOpType, outResourceId, timedOut ? "timeout" : "exception");
 
