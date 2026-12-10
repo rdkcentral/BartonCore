@@ -212,7 +212,7 @@ if (BCORE_MATTER)
     list(APPEND XTRA_INCLUDES ${CMAKE_CURRENT_BINARY_DIR}/src)
 
     list(APPEND XTRA_LIBS ${BCORE_MATTER_LIB} ${OPENSSL_LINK_LIBRARIES} jsoncpp)
-    link_directories(${CMAKE_BINARY_DIR}/matter-install/lib)
+    link_directories(${BCORE_MATTER_INSTALL_DIR}/lib)
 
     # SBMD specification validation
     if (BCORE_MATTER_VALIDATE_SCHEMAS)
@@ -309,6 +309,7 @@ set(BARTON_PUBLIC_INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/../api/c/public)
 # statice/shared libraries.
 add_library(bCoreObject OBJECT ${SOURCES} ${B_CORE_API_SOURCES})
 target_link_libraries(bCoreObject ${bCoreLinkLibraries})
+bcore_target_warnings(bCoreObject)
 target_include_directories(bCoreObject PRIVATE
                             ${BARTON_PRIVATE_INCLUDES}
                             PUBLIC
@@ -432,9 +433,18 @@ if (BCORE_GEN_GIR)
     set(GENERATE_DIR /usr/bin/pygobject-stubs)
     set(OUTPUT_FILE ${CMAKE_CURRENT_BINARY_DIR}/pygobject-stubs-generate-output.txt)
 
+    # Clang's runtime libraries carry the target architecture in their names.
+    if (CMAKE_SYSTEM_PROCESSOR MATCHES "^i.86$")
+        set(_bcoreClangRtArch i386)
+    elseif (CMAKE_SYSTEM_PROCESSOR STREQUAL "arm64")
+        set(_bcoreClangRtArch aarch64)
+    else()
+        set(_bcoreClangRtArch ${CMAKE_SYSTEM_PROCESSOR})
+    endif()
+
     if (BCORE_BUILD_WITH_ASAN)
         if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-x86_64.so)")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.asan-${_bcoreClangRtArch}.so)")
         elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libasan.so)")
         endif()
@@ -444,12 +454,39 @@ if (BCORE_GEN_GIR)
         # during that short-lived import-only path, so disable leak detection
         # for this post-install helper just as we already do for GIR generation.
         set(ASAN_STUBS_ENV "LSAN_OPTIONS=detect_leaks=0")
+    elseif (BCORE_BUILD_WITH_TSAN)
+        # TSan-instrumented libraries need the TSan runtime in the
+        # uninstrumented python3 process that imports them.
+        if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.tsan-${_bcoreClangRtArch}.so)")
+        elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libtsan.so)")
+        endif()
+        set(ASAN_STUBS_ENV "TSAN_OPTIONS=report_bugs=0")
+    elseif (BCORE_BUILD_WITH_UBSAN)
+        # Clang does not link the UBSan runtime into shared libraries, so the
+        # python3 process importing them needs it preloaded (as py_test.sh does).
+        if (CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(clang -print-file-name=libclang_rt.ubsan_standalone-${_bcoreClangRtArch}.so)")
+        elseif (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+            set(ASAN_LD_PRELOAD "LD_PRELOAD=$(gcc -print-file-name=libubsan.so)")
+        endif()
     endif()
 
     configure_file(gen_pygobject_stubs.in gen_pygobject_stubs @ONLY)
 
     # We need to run gen_pygobject_stubs after install for it to work.
-    install(CODE "execute_process(COMMAND /bin/sh ${CMAKE_CURRENT_BINARY_DIR}/gen_pygobject_stubs)")
+    # The generator is a development helper (installed by docker/Dockerfile); skip
+    # it with a warning when absent, but fail the install if it runs and fails.
+    install(CODE "
+        if (NOT EXISTS \"${GENERATE_DIR}\")
+            message(WARNING \"${GENERATE_DIR} not found; skipping pygobject stub generation\")
+            return()
+        endif()
+        execute_process(COMMAND /bin/sh ${CMAKE_CURRENT_BINARY_DIR}/gen_pygobject_stubs RESULT_VARIABLE _bcoreStubsResult)
+        if (NOT _bcoreStubsResult EQUAL 0)
+            message(FATAL_ERROR \"gen_pygobject_stubs failed (\${_bcoreStubsResult}); see ${CMAKE_CURRENT_BINARY_DIR}/pygobject-stubs-generate-output.txt\")
+        endif()")
 endif()
 
 # temporary until zhal is relocated to its own repo
