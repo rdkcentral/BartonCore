@@ -323,21 +323,36 @@ namespace
 // Test fixture
 // ---------------------------------------------------------------------------
 
+// One observability backend for the whole test process. observabilityShutdown()
+// detaches every instrument from the registry, and the runtime's metric handles
+// are created once per process, so initializing and shutting it down per suite
+// would leave every suite after the first reading the runtime metrics as absent.
+class ObservabilityEnvironment : public ::testing::Environment
+{
+public:
+    void SetUp() override { observabilityInit(); }
+
+    void TearDown() override { observabilityShutdown(); }
+};
+
+[[maybe_unused]] static ::testing::Environment *const observabilityEnvironment =
+    ::testing::AddGlobalTestEnvironment(new ObservabilityEnvironment);
+
 class SbmdObservabilityTest : public ::testing::Test
 {
 public:
     static void SetUpTestSuite()
     {
-        // Initialize observability backend first
-        observabilityInit();
-
         ASSERT_TRUE(MQuickJsRuntime::Instance().Initialize(512 * 1024));
+        // The unit tests drive the shared context from the test thread and never use the idle
+        // heap sampler; stop it so it can't walk GC-root lists while a test changes them.
+        MQuickJsRuntime::Instance().GetMetrics().StopSampler();
 
         auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
-        ASSERT_TRUE(SbmdBundleLoader::LoadBundle(ctx));
 
         {
             std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
+            ASSERT_TRUE(SbmdBundleLoader::LoadBundle(ctx));
             ASSERT_TRUE(SbmdLoader::InjectCaptureFunction(ctx));
         }
 
@@ -356,7 +371,6 @@ public:
         testDriver.reset();
 
         MQuickJsRuntime::Instance().Shutdown();
-        observabilityShutdown();
     }
 
 protected:
@@ -636,6 +650,10 @@ TEST_F(SbmdObservabilityTest, MutexWaitHistogramPopulated)
 
 TEST_F(SbmdObservabilityTest, GcCountIncrements)
 {
+#if !defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
+    GTEST_SKIP() << "sbmd.js.gc.count requires BCORE_SBMD_GC_INSTRUMENTATION=ON";
+#endif
+
     double countBefore = GetCounterValue("sbmd.js.gc.count");
 
     {
@@ -651,7 +669,148 @@ TEST_F(SbmdObservabilityTest, GcCountIncrements)
 
 TEST_F(SbmdObservabilityTest, GcRootsGaugeHasValue)
 {
+#if !defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
+    GTEST_SKIP() << "sbmd.js.gc_roots requires BCORE_SBMD_GC_INSTRUMENTATION=ON";
+#endif
+
     MQuickJsRuntime::Instance().GetMetrics().ForceSnapshot();
     double roots = GetGaugeValue("sbmd.js.gc_roots");
     EXPECT_GT(roots, 0.0);
+}
+
+// peak_bytes must never read below the live set: the GC-end callback advances the
+// peak from the post-compaction heap_used it records as live_bytes.
+TEST_F(SbmdObservabilityTest, PeakNotBelowLiveSetAfterGc)
+{
+#if !defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
+    GTEST_SKIP() << "sbmd.js.heap.live_bytes requires BCORE_SBMD_GC_INSTRUMENTATION=ON";
+#endif
+
+    {
+        std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
+        auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
+        ASSERT_NE(ctx, nullptr);
+        JS_GC(ctx);
+    }
+
+    double live = GetGaugeValue("sbmd.js.heap.live_bytes");
+    double peak = GetGaugeValue("sbmd.js.heap.peak_bytes");
+    EXPECT_GT(live, 0.0);
+    EXPECT_GE(peak, live);
+}
+
+// Initialize() resets per-context state (including the churn baselines) before
+// installing the GC callback on a new context. After a reset, the first GC has no
+// baseline and records no churn; the next one does.
+TEST_F(SbmdObservabilityTest, ChurnSkipsFirstGcAfterBaselineReset)
+{
+#if !defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
+    GTEST_SKIP() << "sbmd.js.gc.alloc_churn_bytes requires BCORE_SBMD_GC_INSTRUMENTATION=ON";
+#endif
+
+    std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
+    auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
+    ASSERT_NE(ctx, nullptr);
+
+    MQuickJsRuntime::Instance().GetMetrics().ResetForNewContext();
+    int64_t countBefore = GetHistogramCount("sbmd.js.gc.alloc_churn_bytes");
+
+    JS_GC(ctx);
+    EXPECT_EQ(GetHistogramCount("sbmd.js.gc.alloc_churn_bytes"), countBefore);
+
+    JS_GC(ctx);
+    EXPECT_EQ(GetHistogramCount("sbmd.js.gc.alloc_churn_bytes"), countBefore + 1);
+}
+
+// Handler-invocation exceptions are counted only by sbmd.handler.outcome; sbmd.js.exception
+// covers the init and loading phases.
+TEST_F(SbmdObservabilityTest, HandlerExceptionDoesNotIncrementJsExceptionCounter)
+{
+    double before = GetCounterValue("sbmd.js.exception");
+
+    std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
+    auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
+
+    const char *throwScript = "(function(args) { throw new Error('test throw'); })";
+    SafeJSValue fn(ctx, JS_Eval(ctx, throwScript, strlen(throwScript), "<test>", JS_EVAL_RETVAL));
+    ASSERT_FALSE(JS_IsException(fn.Get()));
+
+    HandlerContext hctx;
+    hctx.deviceUuid = "test-device";
+    hctx.endpointId = "1";
+    SafeJSValue args = SbmdHandlerInvoker::BuildResourceArgs(ctx, hctx, "test.resource", std::nullopt);
+
+    OperationContext opCtx;
+    opCtx.driverStem = "test-driver";
+    opCtx.opType = "read";
+    opCtx.startTime = std::chrono::steady_clock::now();
+
+    EXPECT_FALSE(SbmdHandlerInvoker::InvokeHandler(ctx, fn.Get(), args, &opCtx).has_value());
+    EXPECT_EQ(GetCounterValue("sbmd.js.exception"), before);
+}
+
+// ---------------------------------------------------------------------------
+// Runtime re-initialization: a real Shutdown() followed by Initialize() starts
+// a new JS context with a fresh peak and churn baseline.
+// ---------------------------------------------------------------------------
+
+class SbmdRuntimeReinitTest : public ::testing::Test
+{
+protected:
+    static void InitRuntime()
+    {
+        ASSERT_TRUE(MQuickJsRuntime::Instance().Initialize(512 * 1024));
+        // As in the other suites: the test drives the context itself, so stop the idle sampler.
+        MQuickJsRuntime::Instance().GetMetrics().StopSampler();
+    }
+
+    static void RunGc()
+    {
+        std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
+        JS_GC(MQuickJsRuntime::Instance().GetSharedContext());
+    }
+};
+
+TEST_F(SbmdRuntimeReinitTest, ReinitStartsFreshPeakAndChurnBaseline)
+{
+    InitRuntime();
+
+    // Retain a few tens of KB in the first context and snapshot it, raising the peak well
+    // above what a freshly initialized context uses.
+    {
+        std::lock_guard<std::mutex> lock(MQuickJsRuntime::Instance().GetMutex());
+        auto *ctx = MQuickJsRuntime::Instance().GetSharedContext();
+        const char *allocScript = "var retained = []; for (var i = 0; i < 2000; i++) { retained.push({ i: i }); }";
+        SafeJSValue result(ctx, JS_Eval(ctx, allocScript, strlen(allocScript), "<test>", JS_EVAL_RETVAL));
+        ASSERT_FALSE(JS_IsException(result.Get()));
+    }
+    MQuickJsRuntime::Instance().GetMetrics().ForceSnapshot();
+
+#if defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
+    // Two GCs establish a churn baseline in the first context.
+    RunGc();
+    RunGc();
+#endif
+
+    double peakFirstContext = GetGaugeValue("sbmd.js.heap.peak_bytes");
+
+    MQuickJsRuntime::Instance().Shutdown();
+    InitRuntime();
+
+    // Initialize() resets the peak and republishes it from the new context's initial snapshot.
+    double peakNewContext = GetGaugeValue("sbmd.js.heap.peak_bytes");
+    EXPECT_GT(peakNewContext, 0.0);
+    EXPECT_LT(peakNewContext, peakFirstContext);
+
+#if defined(BARTON_CONFIG_SBMD_GC_INSTRUMENTATION)
+    // The new context's first GC has no baseline of its own, so it records no churn rather
+    // than subtracting the previous context's live set; the second GC records one.
+    int64_t churnBefore = GetHistogramCount("sbmd.js.gc.alloc_churn_bytes");
+    RunGc();
+    EXPECT_EQ(GetHistogramCount("sbmd.js.gc.alloc_churn_bytes"), churnBefore);
+    RunGc();
+    EXPECT_EQ(GetHistogramCount("sbmd.js.gc.alloc_churn_bytes"), churnBefore + 1);
+#endif
+
+    MQuickJsRuntime::Instance().Shutdown();
 }
