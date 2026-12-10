@@ -110,6 +110,7 @@ namespace
             if (resource == nullptr || !resource->seed.has_value())
             {
                 ADD_FAILURE() << "No seed handler for " << endpointId << "/" << resourceId;
+
                 return std::nullopt;
             }
 
@@ -138,6 +139,7 @@ namespace
             if (!result.has_value())
             {
                 ADD_FAILURE() << "Seed handler returned no result for " << endpointId << "/" << resourceId;
+
                 return std::nullopt;
             }
 

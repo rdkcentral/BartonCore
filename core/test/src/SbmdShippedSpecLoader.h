@@ -59,6 +59,7 @@ namespace barton::test
         if (!file.is_open())
         {
             ADD_FAILURE() << "Failed to open " << path;
+
             return nullptr;
         }
 
@@ -83,6 +84,7 @@ namespace barton::test
             if (!reg)
             {
                 ADD_FAILURE() << "LoadDriver failed for " << filename;
+
                 return nullptr;
             }
 
@@ -93,6 +95,7 @@ namespace barton::test
         if (!activated)
         {
             ADD_FAILURE() << "Activate failed for " << filename;
+
             return nullptr;
         }
 

@@ -552,13 +552,15 @@ so `modes` is not needed. You may still include opt-out modes such as
   synchronize (each Barton startup and each reconnect), to synchronize the
   resource value from device attributes (missed events during downtime may have
   left the cached value stale). A synchronize runs only after the device's
-  subscription has delivered its first report, so attribute supplements are
-  populated; after a reconnect they can briefly hold the pre-outage values, and
-  the attribute handlers apply the device's next report. A supplement can still
-  decode to `null` when the attribute is nullable and the device reports null
-  (for example, a door lock's `LockState` when the lock does not know its
-  state), so handle `null` explicitly rather than mapping it to a default.
-  After seeding, reads return the cached value and do not invoke a handler.
+  subscription has delivered its first report, so the cache holds every
+  attribute the device reported; after a reconnect it can briefly hold the
+  pre-outage values, and the attribute handlers apply the device's next report.
+  An attribute supplement is still `null` when the device does not support the
+  attribute or its cluster, or reported an error for it instead of a value, and
+  a nullable attribute can decode to `null` (for example, a door lock's
+  `LockState` when the lock does not know its state). Handle `null` explicitly
+  rather than mapping it to a default. After seeding, reads return the cached
+  value and do not invoke a handler.
 
   Because `seed` re-runs on every synchronize, a seed for a resource with no
   backing attribute (for example, a fault set only by events) must not reset it
@@ -1924,13 +1926,19 @@ function executeLockAction(args) {
 // ---------------------------------------------------------------------------
 
 function handleLockStateAttribute(args) {
-  var isLocked = (Sbmd.Tlv.decode(args.attribute.tlvBase64) === 1);
+  var value = Sbmd.Tlv.decode(args.attribute.tlvBase64);
+
+  // LockState is nullable: null means the lock does not know its state, so
+  // leave locked unchanged rather than report the door unlocked.
+  if (value === null) {
+    return Sbmd.result().success();
+  }
 
   // This handler is included as an example of a handler with a single alias.
   // This overall lock example should not really do this since the state
   // of the locked resource is managed by seed initially, then by events.
   return Sbmd.result()
-    .dataModel.updateResource(EP_LOCK, RES_LOCKED, isLocked ? "true" : "false")
+    .dataModel.updateResource(EP_LOCK, RES_LOCKED, (value === 1) ? "true" : "false")
     .success();
 }
 
