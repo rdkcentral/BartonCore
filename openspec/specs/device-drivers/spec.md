@@ -123,13 +123,6 @@ The system SHALL include the following native Zigbee device drivers: `zigbeeDoor
 - **WHEN** a Zigbee sensor is paired
 - **THEN** the `zigbeeSensor` driver SHALL register endpoint resources including `faulted`, `tampered`, `bypassed`, `type`, `qualified`, and `label`
 
-### Requirement: Philips Hue driver
-The system SHALL include a `philipsHue` IP-based device driver when `BCORE_PHILIPS_HUE=ON`, supporting Philips Hue bridge device management.
-
-#### Scenario: Philips Hue conditional build
-- **WHEN** `BCORE_PHILIPS_HUE=ON` in the CMake configuration
-- **THEN** the Philips Hue driver SHALL be compiled and available for registration
-
 ### Requirement: Config restore callbacks
 Drivers MAY implement `restoreConfig()`, `preRestoreConfig()`, and `postRestoreConfig()` callbacks for backup/restore scenarios.
 

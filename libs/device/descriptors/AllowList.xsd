@@ -91,7 +91,7 @@
 
 <xs:simpleType name="categorystringtype">
     <xs:restriction base="xs:string">
-        <xs:pattern value="zigbee|camera|PhilipsHue|matter"/>
+        <xs:pattern value="zigbee|camera|matter"/>
     </xs:restriction>
 </xs:simpleType>
 

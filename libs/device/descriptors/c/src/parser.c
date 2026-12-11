@@ -48,7 +48,6 @@
 #define CATEGORY_NODE                                   "category"
 #define CATEGORY_TYPE_ZIGBEE_NODE                       "zigbee"
 #define CATEGORY_TYPE_CAMERA_NODE                       "camera"
-#define CATEGORY_TYPE_PHILIPS_HUE_NODE                  "PhilipsHue"
 #define CATEGORY_TYPE_MATTER_NODE                       "matter"
 #define MANUFACTURER_NODE                               "manufacturer"
 #define MODEL_NODE                                      "model"
@@ -488,10 +487,6 @@ static bool parseDescriptorBase(xmlNodePtr ddNode, DeviceDescriptor *dd)
             else if (strcasecmp(categoryValue, CATEGORY_TYPE_CAMERA_NODE) == 0)
             {
                 dd->category = CATEGORY_TYPE_CAMERA;
-            }
-            else if (strcasecmp(categoryValue, CATEGORY_TYPE_PHILIPS_HUE_NODE) == 0)
-            {
-                dd->category = CATEGORY_TYPE_PHILIPS_HUE;
             }
             else if (strcasecmp(categoryValue, CATEGORY_TYPE_MATTER_NODE) == 0)
             {
