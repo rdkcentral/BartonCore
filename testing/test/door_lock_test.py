@@ -23,6 +23,7 @@
 
 
 import logging
+import time
 
 import pytest
 from testing.utils.barton_utils import (
@@ -167,11 +168,17 @@ def test_locked_resource_seeded_on_commission(default_environment, matter_door_l
 
 
 def test_locked_resource_seeded_on_synchronize(default_environment, matter_door_lock):
-    """Verify that the locked resource is re-seeded at synchronize time.
+    """Verify that a lock state change made while offline is reported after reconnect.
 
     Simulates a real-world scenario: Barton loses communication with the
     device, the device state changes while Barton is in comm-fail, and Barton
     learns about the new state when the device comes back online.
+
+    Both the LockState attribute report and the synchronize re-seed set locked
+    to "false" here, and the attribute report usually lands first, so this test
+    does not prove the re-seed ran. SbmdSeedHandlerTest covers the seed's
+    mapping; test_fault_resource_preserved_across_synchronize waits for the
+    re-seed itself.
 
     goOffline abruptly kills all Matter sessions via initiateForceClose()
     without sending any Matter messages (no SessionClose, no StatusReport).
@@ -196,9 +203,10 @@ def test_locked_resource_seeded_on_synchronize(default_environment, matter_door_
     ReadClient::OverrideLivenessTimeout(1ms) via ScheduleLambda so the
     liveness timer fires on the next Matter event-loop tick. This triggers
     DefaultResubscribePolicy to open a new CASE session (ForceCASE=true).
-    When the priming report arrives with LockState=Unlocked, the watchdog pet
-    fires communicationRestored → synchronizeDevice → SeedInitialResourceValues
-    which reads Unlocked from the cache and writes "false".
+    When the priming report arrives with LockState=Unlocked, the LockState
+    attribute handler writes "false", and the watchdog pet fires
+    communicationRestored → synchronizeDevice → SeedInitialResourceValues, which
+    reads Unlocked from the cache and writes "false" again.
 
     Both properties are set via the standard b_core_client_write_metadata API.
     """
@@ -235,8 +243,7 @@ def test_locked_resource_seeded_on_synchronize(default_environment, matter_door_
     # apply ReadClient::OverrideLivenessTimeout(1ms) via ScheduleLambda, so
     # the liveness fires immediately, triggering DefaultResubscribePolicy to
     # open a new CASE session.  Since the device is now online, CASE succeeds,
-    # the priming report delivers LockState=Unlocked, and synchronizeDevice
-    # seeds locked="false".
+    # the priming report delivers LockState=Unlocked, and locked becomes "false".
     client.write_metadata(f"{metadata_base}/matterLivenessTimeoutOverrideMs", "1")
 
     wait_for_resource_value(seed_queue, "false", timeout=15)
@@ -531,18 +538,31 @@ def test_fault_resource_preserved_across_synchronize(
     comm-fail is not clobbered when the device reconnects.
 
     Uses the same comm-fail/liveness overrides as
-    test_locked_resource_seeded_on_synchronize to drive a fast reconnect. The
-    locked re-seed (which fires because lockState changed to unlocked offline)
-    confirms the synchronize actually ran; jammed is then read directly and must
-    still be "true".
+    test_locked_resource_seeded_on_synchronize to drive a fast reconnect.
+
+    No Matter attribute backs jammed, so during the reconnect only its seed
+    handler writes it. updateResource refreshes a resource's
+    date-of-last-sync-millis even when the value is unchanged, so any change in
+    jammed's sync time shows the re-seed has run. The test waits for that
+    before asserting jammed is still "true". If the re-seed ever stops writing
+    back an unchanged value, this signal disappears and the test fails with
+    "jammed was not re-seeded"; it then needs another way to detect the re-seed.
     """
     lock = _commission_door_lock(default_environment, matter_door_lock)
     client = default_environment.get_client()
+    jammed_uri = resource_uri(lock, "jammed", endpoint_id=1)
+
+    def read_jammed():
+        resource = client.get_resource_by_uri(jammed_uri)
+        assert resource is not None, "jammed resource not found"
+        return resource
 
     # Raise a jammed fault (LockJammed alarm) and confirm it takes effect.
     jammed_queue = resource_update_listener(client, "jammed")
     matter_door_lock.sideband.send("alarm", {"alarmCode": 0x00})
     wait_for_resource_value(jammed_queue, "true", timeout=10)
+
+    synced_before = read_jammed().props.date_of_last_sync_millis
 
     # Shorten the watchdog check interval so comm-fail is detected promptly.
     default_environment._barton_client_params.get_property_provider().set_property_string(
@@ -556,18 +576,20 @@ def test_fault_resource_preserved_across_synchronize(
     matter_door_lock.sideband.send("goOffline")
     wait_for_resource_value(commfail_queue, "true", timeout=5)
 
-    # Change lockState offline so the locked re-seed produces an observable
-    # transition that proves the synchronize ran.
-    seed_queue = resource_update_listener(client, "locked")
-    matter_door_lock.sideband.send("comeOnline", {"lockState": "unlocked"})
+    matter_door_lock.sideband.send("comeOnline")
     client.write_metadata(f"{metadata_base}/matterLivenessTimeoutOverrideMs", "1")
 
-    wait_for_resource_value(seed_queue, "false", timeout=15)
+    # Compare with != rather than >: the sync time is wall-clock based, so a
+    # clock step backward must not hide the write.
+    deadline = time.monotonic() + 15
+    resource = read_jammed()
 
-    # The synchronize re-ran every seed handler. jammed must have been preserved
-    # (not reset to "false") by its seed handler.
-    resource = client.get_resource_by_uri(resource_uri(lock, "jammed", endpoint_id=1))
-    assert resource is not None, "jammed resource not found"
+    while resource.props.date_of_last_sync_millis == synced_before:
+        assert time.monotonic() < deadline, "jammed was not re-seeded after reconnect"
+        time.sleep(0.1)
+        resource = read_jammed()
+
+    # jammed must have been preserved (not reset to "false") by its seed handler.
     assert resource.props.value == "true", (
         f"expected jammed to remain 'true' across synchronize, "
         f"got '{resource.props.value}'"

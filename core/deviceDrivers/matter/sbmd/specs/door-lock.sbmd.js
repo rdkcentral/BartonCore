@@ -26,10 +26,11 @@
 //
 // Maps Matter Door Lock device type to Barton doorLock device class.
 // The locked resource is seeded from the cached LockState attribute at
-// commission time; live updates arrive via two paths: the LockState
-// attribute handler (the mandatory-attribute baseline) and the LockOperation
-// event handler (which also attaches source/userId metadata). DoorLockAlarm
-// events drive the jammed, tampered, and invalidCodeEntryLimit resources.
+// commission and again on every synchronize; live updates arrive via two
+// paths: the LockState attribute handler (the mandatory-attribute baseline)
+// and the LockOperation event handler (which also attaches source/userId
+// metadata). DoorLockAlarm events drive the jammed, tampered, and
+// invalidCodeEntryLimit resources.
 // Lock/Unlock commands sent via execute handlers with optional PIN code.
 //
 
@@ -196,14 +197,28 @@ SbmdDriver({
 
 /**
  * Seeds the Barton locked resource from the cached Matter LockState attribute
- * (cluster 0x0101). Defaults to unlocked when the attribute is not yet cached.
+ * (cluster 0x0101). LockState is expected to be cached whenever a seed runs, but
+ * it is nullable: a lock reports null when it does not know its state (for
+ * example after a power cycle). When LockState is missing or null, the seed
+ * leaves locked unchanged rather than guess, matching handleLockState.
  */
 function seedLocked(args) {
     var tlvBase64 = args.supplements.attributes.lockState;
     var value = tlvBase64 !== null ? Sbmd.Tlv.decode(tlvBase64) : null;
 
+    if (value === null || value === undefined) {
+        return Sbmd.result()
+            .log(
+                'seed: ' +
+                    args.deviceUuid +
+                    ' LockState ' +
+                    (tlvBase64 === null ? 'unavailable' : 'null (state unknown)') +
+                    '; leaving locked unchanged'
+            )
+            .success();
+    }
+
     // LockState: 0=NotFullyLocked, 1=Locked, 2=Unlocked, 3=Unlatched
-    // If the attribute is not yet cached, defaults to false (unlocked).
     var isLocked = value === 1;
 
     return Sbmd.result()

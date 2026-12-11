@@ -2261,39 +2261,32 @@ ResourceSupplementFetcher SpecBasedMatterDeviceDriver::MakeResFetcher(const std:
 {
     return [deviceUuid](const std::string &path) -> std::optional<std::string> {
         // Parse path: "endpointId/resourceId" or just "resourceId"
-        const char *epId = nullptr;
         std::string resourceId;
         auto slashPos = path.find('/');
+
+        // deviceServiceGetResourceById returns an owned copy (see deviceServicePrivate.h);
+        // scoped_icDeviceResource frees it on every return path.
+        scoped_icDeviceResource *res = nullptr;
 
         if (slashPos != std::string::npos)
         {
             std::string endpointPart = path.substr(0, slashPos);
             resourceId = path.substr(slashPos + 1);
-            // deviceServiceGetResourceById expects NULL for device-level
-            icDeviceResource *res =
-                deviceServiceGetResourceById(deviceUuid.c_str(), endpointPart.c_str(), resourceId.c_str());
-
-            if (res != nullptr && res->value != nullptr)
-            {
-                std::string val(res->value);
-                return val;
-            }
-
-            return std::nullopt;
+            res = deviceServiceGetResourceById(deviceUuid.c_str(), endpointPart.c_str(), resourceId.c_str());
         }
         else
         {
             resourceId = path;
-            icDeviceResource *res = deviceServiceGetResourceById(deviceUuid.c_str(), nullptr, resourceId.c_str());
-
-            if (res != nullptr && res->value != nullptr)
-            {
-                std::string val(res->value);
-                return val;
-            }
-
-            return std::nullopt;
+            // deviceServiceGetResourceById takes NULL for a device-level resource
+            res = deviceServiceGetResourceById(deviceUuid.c_str(), nullptr, resourceId.c_str());
         }
+
+        if (res != nullptr && res->value != nullptr)
+        {
+            return std::string(res->value);
+        }
+
+        return std::nullopt;
     };
 }
 
