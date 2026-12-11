@@ -232,10 +232,6 @@ bool deviceDescriptorPrint(DeviceDescriptor *dd, void *arg)
             icLogInfo(LOG_TAG, "Category: Camera");
             break;
 
-        case CATEGORY_TYPE_PHILIPS_HUE:
-            icLogInfo(LOG_TAG, "Category: Philips Hue");
-            break;
-
         case CATEGORY_TYPE_MATTER:
             icLogInfo(LOG_TAG, "Category: Matter");
             break;

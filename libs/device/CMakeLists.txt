@@ -32,8 +32,3 @@
 # the device libraries to compile
 #
 add_subdirectory(descriptors/c)
-
-# add 'philips hue lights' if the option is set
-if (BCORE_PHILIPS_HUE)
-    add_subdirectory(xhPhilipsHue/c)
-endif (BCORE_PHILIPS_HUE)
