@@ -55,7 +55,7 @@ context: |
   - Core service (core/src/): deviceService orchestrator, driverManager, subsystemManager,
     communicationWatchdog, JSON file-based database, event producer/handler
   - Device drivers (core/deviceDrivers/): Native C drivers for Zigbee devices (8 drivers),
-    SBMD declarative YAML specs for Matter devices (5 specs), philipsHue IP driver
+    SBMD declarative YAML specs for Matter devices (5 specs)
   - Subsystems (core/src/subsystems/): Matter (C++, wraps CHIP SDK), Zigbee (via ZHAL HAL),
     Thread (OTBR D-Bus integration)
   - Libraries (libs/): crypto, device model types

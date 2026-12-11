@@ -78,7 +78,6 @@ Pass these with `-D` to cmake or appended to `./build.sh`:
 | `BCORE_ZIGBEE` | ON | Enable Zigbee support |
 | `BCORE_MATTER` | ON | Enable Matter support |
 | `BCORE_THREAD` | ON | Enable Thread/OpenThread support |
-| `BCORE_PHILIPS_HUE` | OFF | Enable Philips Hue support |
 
 ### Build Option Flags
 | Flag | Default | Purpose |
