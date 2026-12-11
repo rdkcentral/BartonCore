@@ -25,7 +25,7 @@ The skill body SHALL explain the layered build system: `build.sh` is the top-lev
 - **THEN** the skill SHALL state that `build-matter.sh` is invoked automatically by CMake and rarely needs manual execution
 
 ### Requirement: Build skill documents CMake configuration flags
-The skill SHALL list the key CMake boolean flags that control the build: `BCORE_ZIGBEE`, `BCORE_MATTER`, `BCORE_THREAD`, `BCORE_PHILIPS_HUE`, `BCORE_BUILD_REFERENCE`, `BCORE_BUILD_WITH_ASAN`, `BCORE_BUILD_WITH_SSP`, `BCORE_GEN_GIR`, `BCORE_TEST_COVERAGE`, and `BCORE_MATTER_VALIDATE_SCHEMAS`. The skill SHALL explain how to pass flags (via `-D` to cmake or appended to `build.sh`).
+The skill SHALL list the key CMake boolean flags that control the build: `BCORE_ZIGBEE`, `BCORE_MATTER`, `BCORE_THREAD`, `BCORE_BUILD_REFERENCE`, `BCORE_BUILD_WITH_ASAN`, `BCORE_BUILD_WITH_SSP`, `BCORE_GEN_GIR`, `BCORE_TEST_COVERAGE`, and `BCORE_MATTER_VALIDATE_SCHEMAS`. The skill SHALL explain how to pass flags (via `-D` to cmake or appended to `build.sh`).
 
 #### Scenario: Agent disables a subsystem for build
 - **WHEN** the agent needs to build without Zigbee support
