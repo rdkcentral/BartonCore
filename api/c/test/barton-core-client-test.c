@@ -2742,6 +2742,55 @@ static void test_sendDeviceConfigureCompletedEvent(void **state)
     sendDeviceConfigureCompletedEvent(deviceClass, deviceUuid, true);
 }
 
+static void test_sendDeviceReconfigurationEvents(void **state)
+{
+    const gchar *deviceUuid = "uuid";
+    const gchar *deviceClass = "deviceClass";
+    // Reconfiguration happens outside of any discovery session.
+    BCoreDiscoveryType discoveryType = B_CORE_DISCOVERY_TYPE_NONE;
+
+    // Missing identity: nothing is emitted (listeners compare deviceClass, so it must not be NULL).
+    sendDeviceReconfigurationCompletedEvent(NULL, deviceUuid);
+    sendDeviceReconfigurationFailedEvent(deviceClass, NULL);
+
+    g_autoptr(BCoreDeviceConfigurationCompletedEvent) completedFixture =
+        b_core_device_configuration_completed_event_new();
+    g_object_set(completedFixture,
+                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_DEVICE_CLASS],
+                 deviceClass,
+                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_UUID],
+                 deviceUuid,
+                 B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROPERTY_NAMES
+                     [B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROP_SESSION_DISCOVERY_TYPE],
+                 discoveryType,
+                 NULL);
+    expect_function_call(mockHandleDeviceConfigurationCompletedEvent);
+    expect_check(mockHandleDeviceConfigurationCompletedEvent,
+                 event,
+                 (CheckParameterValue) checkBCoreDeviceConfigurationCompletedEventContents,
+                 completedFixture);
+
+    sendDeviceReconfigurationCompletedEvent(deviceClass, deviceUuid);
+
+    g_autoptr(BCoreDeviceConfigurationFailedEvent) failedFixture = b_core_device_configuration_failed_event_new();
+    g_object_set(failedFixture,
+                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_DEVICE_CLASS],
+                 deviceClass,
+                 B_CORE_DEVICE_CONFIGURATION_EVENT_PROPERTY_NAMES[B_CORE_DEVICE_CONFIGURATION_EVENT_PROP_UUID],
+                 deviceUuid,
+                 B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROPERTY_NAMES
+                     [B_CORE_DISCOVERY_SESSION_INFO_EVENT_PROP_SESSION_DISCOVERY_TYPE],
+                 discoveryType,
+                 NULL);
+    expect_function_call(mockHandleDeviceConfigurationFailedEvent);
+    expect_check(mockHandleDeviceConfigurationFailedEvent,
+                 event,
+                 (CheckParameterValue) checkBCoreDeviceConfigurationFailedEventContents,
+                 failedFixture);
+
+    sendDeviceReconfigurationFailedEvent(deviceClass, deviceUuid);
+}
+
 static void test_sendDeviceConfigureFailedEvent(void **state)
 {
     const gchar *deviceUuid = "uuid";
@@ -5485,6 +5534,7 @@ int main(int argc, const char **argv)
         cmocka_unit_test(test_sendDeviceConfigureStartedEvent),
         cmocka_unit_test(test_sendDeviceConfigureCompletedEvent),
         cmocka_unit_test(test_sendDeviceConfigureFailedEvent),
+        cmocka_unit_test(test_sendDeviceReconfigurationEvents),
         cmocka_unit_test(test_sendDeviceAddedEvent),
         cmocka_unit_test(test_sendDeviceRecoveredEvent),
         cmocka_unit_test(test_sendDeviceDiscoveryCompletedEvent),

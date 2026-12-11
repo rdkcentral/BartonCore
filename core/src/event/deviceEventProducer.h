@@ -180,8 +180,8 @@ void sendZigbeeRemoteCliCommandResponseReceivedEvent(const char *uuid, const cha
 /*
  * broadcast a device configuration started event
  *
- * @param uuid - the UUID of the device that is being configured
  * @param deviceClass - the class of the device being configured
+ * @param uuid - the UUID of the device that is being configured
  * @param forRecovery - we were trying to recover this device
  */
 void sendDeviceConfigureStartedEvent(const char *deviceClass, const char *uuid, bool forRecovery);
@@ -189,8 +189,8 @@ void sendDeviceConfigureStartedEvent(const char *deviceClass, const char *uuid, 
 /*
  * broadcast a device configuration completed event
  *
- * @param uuid - the UUID of the device that was configured
  * @param deviceClass - the class of the device being configured
+ * @param uuid - the UUID of the device that was configured
  * @param forRecovery - we were trying to recover this device
  */
 void sendDeviceConfigureCompletedEvent(const char *deviceClass, const char *uuid, bool forRecovery);
@@ -198,11 +198,29 @@ void sendDeviceConfigureCompletedEvent(const char *deviceClass, const char *uuid
 /*
  * broadcast a device configuration failed event
  *
- * @param uuid - the UUID of the device that was configured
  * @param deviceClass - the class of the device being configured
+ * @param uuid - the UUID of the device that was configured
  * @param forRecovery - we were trying to recover this device
  */
 void sendDeviceConfigureFailedEvent(const char *deviceClass, const char *uuid, bool forRecovery);
+
+/*
+ * broadcast a device configuration completed event for an existing device that finished reconfiguring
+ * outside of any discovery session (session discovery type NONE)
+ *
+ * @param deviceClass - the class of the device that was reconfigured
+ * @param uuid - the UUID of the device that was reconfigured
+ */
+void sendDeviceReconfigurationCompletedEvent(const char *deviceClass, const char *uuid);
+
+/*
+ * broadcast a device configuration failed event for an existing device whose reconfiguration failed
+ * outside of any discovery session (session discovery type NONE)
+ *
+ * @param deviceClass - the class of the device whose reconfiguration failed
+ * @param uuid - the UUID of the device whose reconfiguration failed
+ */
+void sendDeviceReconfigurationFailedEvent(const char *deviceClass, const char *uuid);
 
 /*
  * broadcast a device service storage changed event

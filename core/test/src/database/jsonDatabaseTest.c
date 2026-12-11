@@ -1764,6 +1764,353 @@ static void test_jsonDatabaseAddDuplicateEndpoint(void **state)
     (void) state;
 }
 
+// Reads the device database back from (dummy) storage, as at the next start.
+static void ReloadDatabaseFromStorage(void)
+{
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    will_return(__wrap_storageLoad, USE_DUMMY_STORAGE);
+    will_return(__wrap_storageLoadJSON, USE_DUMMY_STORAGE);
+    will_return(__wrap_storageGetKeys, USE_DUMMY_STORAGE);
+    assert_true(jsonDatabaseInitialize());
+}
+
+static uint8_t GetStoredClassVersion(const char *uuid)
+{
+    scoped_icDevice *stored = jsonDatabaseGetDeviceById(uuid);
+    assert_non_null(stored);
+
+    return stored->deviceClassVersion;
+}
+
+// Initializes an empty database holding one dummy device, and returns a copy of that device.
+static icDevice *InitializeWithOneDevice(void)
+{
+    // Mock so no systemProperties database which equals no database
+    will_return(__wrap_storageLoadJSON, NULL);
+    // Mock initialization of systemProperties database
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseInitialize());
+
+    icDevice *device = createDummyDevice();
+
+    // Mock saving the device
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseAddDevice(device));
+
+    return device;
+}
+
+static void test_jsonDatabaseReplaceDevice(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneDevice();
+    scoped_icDevice *replacement = deviceClone(device);
+    replacement->deviceClassVersion = 2;
+    icDevice *previous = NULL;
+
+    // Mock saving the replacement
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseReplaceDevice(replacement, NULL, NULL, &previous));
+
+    assert_non_null(previous);
+    assert_int_equal(previous->deviceClassVersion, 1);
+    deviceDestroy(previous);
+    assert_int_equal(GetStoredClassVersion(device->uuid), 2);
+
+    ReloadDatabaseFromStorage();
+    assert_int_equal(GetStoredClassVersion(device->uuid), 2);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
+static bool DeclineMerge(const icDevice *liveDevice, icDevice *newDevice, void *context)
+{
+    (void) liveDevice;
+    (void) newDevice;
+    (void) context;
+
+    return false;
+}
+
+// Neither a device that isn't stored nor a replacement whose merge declines is written: no storage save is mocked.
+static void test_jsonDatabaseReplaceDeviceRefusals(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneDevice();
+    scoped_icDevice *unknown = createDummyDevice();
+    scoped_icDevice *replacement = deviceClone(device);
+    replacement->deviceClassVersion = 2;
+
+    assert_false(jsonDatabaseReplaceDevice(unknown, NULL, NULL, NULL));
+    assert_false(jsonDatabaseIsDeviceKnown(unknown->uuid));
+
+    assert_false(jsonDatabaseReplaceDevice(replacement, DeclineMerge, NULL, NULL));
+    assert_int_equal(GetStoredClassVersion(device->uuid), 1);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
+// A replacement that can't be loaded into the cache (here, an endpoint with an invalid URI) is refused before anything
+// is written (no storage save is mocked for it): the stored record is kept in the cache and on disk.
+static void test_jsonDatabaseReplaceDeviceThatCannotBeCachedKeepsRecord(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneDevice();
+    scoped_icDevice *replacement = deviceClone(device);
+    replacement->deviceClassVersion = 2;
+    icDeviceEndpoint *badEndpoint = createEndpoint(replacement, "\\C8X@X", "dummyProfile", true);
+    badEndpoint->uri = strdup("@X\\98\\84[");
+    icDevice *previous = NULL;
+
+    assert_false(jsonDatabaseReplaceDevice(replacement, NULL, NULL, &previous));
+
+    assert_null(previous);
+    assert_int_equal(GetStoredClassVersion(device->uuid), 1);
+    scoped_icDevice *byUri = jsonDatabaseGetDeviceByUri(device->uri);
+    assert_non_null(byUri);
+
+    ReloadDatabaseFromStorage();
+    assert_int_equal(GetStoredClassVersion(device->uuid), 1);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
+// A replacement that can't be saved is taken back out of the cache: the stored record is kept in the cache and on disk.
+static void test_jsonDatabaseReplaceDeviceThatCannotBeSavedKeepsRecord(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneDevice();
+    scoped_icDevice *replacement = deviceClone(device);
+    replacement->deviceClassVersion = 2;
+    icDevice *previous = NULL;
+
+    // Mock failing to save the replacement
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseReplaceDevice(replacement, NULL, NULL, &previous));
+
+    assert_null(previous);
+    assert_int_equal(GetStoredClassVersion(device->uuid), 1);
+    scoped_icDevice *byUri = jsonDatabaseGetDeviceByUri(device->uri);
+    assert_non_null(byUri);
+
+    ReloadDatabaseFromStorage();
+    assert_int_equal(GetStoredClassVersion(device->uuid), 1);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
+// Saving a resource's value keeps the stored mode and caching policy, and refreshes the caller's copy from them.
+static void test_jsonDatabaseSaveResourceValueKeepsStoredMode(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneDevice();
+    icDeviceResource *stored = linkedListGetElementAt(device->resources, 0);
+    scoped_icDeviceResource *resource = resourceClone(stored);
+    free(resource->value);
+    resource->value = strdup("new value");
+    resource->mode = RESOURCE_MODE_READWRITEABLE | RESOURCE_MODE_EMIT_EVENTS;
+    resource->cachingPolicy = CACHING_POLICY_NEVER;
+
+    // Mock saving the device
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseSaveResourceValue(resource));
+
+    assert_int_equal(resource->mode, stored->mode);
+    assert_int_equal(resource->cachingPolicy, stored->cachingPolicy);
+    scoped_icDeviceResource *found = jsonDatabaseGetResourceByUri(stored->uri);
+    assert_non_null(found);
+    assert_string_equal(found->value, "new value");
+    assert_int_equal(found->mode, stored->mode);
+    assert_int_equal(found->cachingPolicy, stored->cachingPolicy);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
+// Saving a resource's mode keeps the stored value and the sensitive flag, and refreshes the caller's copy from them.
+static void test_jsonDatabaseSaveResourceModeKeepsStoredValue(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneDevice();
+    icDeviceEndpoint *endpoint = linkedListGetElementAt(device->endpoints, 0);
+    icDeviceResource *stored = linkedListGetElementAt(endpoint->resources, 0);
+    assert_true((stored->mode & RESOURCE_MODE_SENSITIVE) != 0);
+    scoped_icDeviceResource *resource = resourceClone(stored);
+    free(resource->value);
+    resource->value = strdup("stale value");
+    resource->mode = RESOURCE_MODE_READABLE | RESOURCE_MODE_EMIT_EVENTS;
+
+    // Mock saving the device
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseSaveResourceMode(resource));
+
+    uint8_t expectedMode = RESOURCE_MODE_READABLE | RESOURCE_MODE_EMIT_EVENTS | RESOURCE_MODE_SENSITIVE;
+    assert_string_equal(resource->value, stored->value);
+    assert_int_equal(resource->mode, expectedMode);
+    scoped_icDeviceResource *found = jsonDatabaseGetResourceByUri(stored->uri);
+    assert_non_null(found);
+    assert_string_equal(found->value, stored->value);
+    assert_int_equal(found->mode, expectedMode);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
+// Initializes an empty database holding one dummy device whose device resource is saved lazily
+// (RESOURCE_MODE_LAZY_SAVE_NEXT), and returns a copy of that device.
+static icDevice *InitializeWithOneLazyDevice(void)
+{
+    // Mock so no systemProperties database which equals no database
+    will_return(__wrap_storageLoadJSON, NULL);
+    // Mock initialization of systemProperties database
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseInitialize());
+
+    icDevice *device = createDummyDevice();
+    icDeviceResource *resource = linkedListGetElementAt(device->resources, 0);
+    resource->mode |= RESOURCE_MODE_LAZY_SAVE_NEXT;
+
+    // Mock saving the device
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseAddDevice(device));
+
+    return device;
+}
+
+// Asserts the stored value of the resource at uri, as read back from (dummy) storage at the next start.
+static void AssertValueAfterReload(const char *uri, const char *expected)
+{
+    ReloadDatabaseFromStorage();
+    scoped_icDeviceResource *found = jsonDatabaseGetResourceByUri(uri);
+    assert_non_null(found);
+    assert_string_equal(found->value, expected);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+}
+
+// A value saved for a lazily saved resource isn't written at once (no storage save is mocked for it, so a write would
+// fail the test): the device is left dirty, and the value is written at cleanup.
+static void test_jsonDatabaseSaveResourceValueLazilyWritesAtCleanup(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneLazyDevice();
+    icDeviceResource *stored = linkedListGetElementAt(device->resources, 0);
+    scoped_icDeviceResource *resource = resourceClone(stored);
+    free(resource->value);
+    resource->value = strdup("lazy value");
+
+    assert_true(jsonDatabaseSaveResourceValue(resource));
+
+    // Mock writing the dirty device at cleanup
+    will_return(__wrap_storageSave, true);
+    AssertValueAfterReload(stored->uri, "lazy value");
+
+    (void) state;
+}
+
+// A mode saved for a lazily saved resource isn't written at once either (no storage save is mocked for it).
+static void test_jsonDatabaseSaveResourceModeLazilyWritesAtCleanup(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneLazyDevice();
+    icDeviceResource *stored = linkedListGetElementAt(device->resources, 0);
+    scoped_icDeviceResource *resource = resourceClone(stored);
+    resource->mode = RESOURCE_MODE_READABLE | RESOURCE_MODE_EMIT_EVENTS | RESOURCE_MODE_LAZY_SAVE_NEXT;
+
+    assert_true(jsonDatabaseSaveResourceMode(resource));
+
+    // Mock writing the dirty device at cleanup
+    will_return(__wrap_storageSave, true);
+    ReloadDatabaseFromStorage();
+    scoped_icDeviceResource *found = jsonDatabaseGetResourceByUri(stored->uri);
+    assert_non_null(found);
+    assert_int_equal(found->mode, resource->mode);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
+// A value whose write to storage fails is still saved: the change is kept in the cache with the device dirty, and it is
+// written at cleanup.
+static void test_jsonDatabaseSaveResourceValueWriteFailureWritesAtCleanup(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneDevice();
+    icDeviceResource *stored = linkedListGetElementAt(device->resources, 0);
+    scoped_icDeviceResource *resource = resourceClone(stored);
+    free(resource->value);
+    resource->value = strdup("unwritten value");
+
+    // Mock failing to write the device
+    will_return(__wrap_storageSave, false);
+    assert_true(jsonDatabaseSaveResourceValue(resource));
+
+    scoped_icDeviceResource *found = jsonDatabaseGetResourceByUri(stored->uri);
+    assert_non_null(found);
+    assert_string_equal(found->value, "unwritten value");
+
+    // Mock writing the dirty device at cleanup
+    will_return(__wrap_storageSave, true);
+    AssertValueAfterReload(stored->uri, "unwritten value");
+
+    (void) state;
+}
+
+// A replacement that can't be saved puts the stored record back as it was, still dirty: a change saved lazily before is
+// written at cleanup, not lost.
+static void test_jsonDatabaseReplaceDeviceThatCannotBeSavedKeepsDirtyRecord(void **state)
+{
+    scoped_icDevice *device = InitializeWithOneLazyDevice();
+    icDeviceResource *stored = linkedListGetElementAt(device->resources, 0);
+    scoped_icDeviceResource *resource = resourceClone(stored);
+    free(resource->value);
+    resource->value = strdup("lazy value");
+    assert_true(jsonDatabaseSaveResourceValue(resource));
+
+    scoped_icDevice *replacement = deviceClone(device);
+    replacement->deviceClassVersion = 2;
+
+    // Mock failing to save the replacement
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseReplaceDevice(replacement, NULL, NULL, NULL));
+    assert_int_equal(GetStoredClassVersion(device->uuid), 1);
+
+    // Mock writing the dirty device at cleanup
+    will_return(__wrap_storageSave, true);
+    ReloadDatabaseFromStorage();
+    assert_int_equal(GetStoredClassVersion(device->uuid), 1);
+    scoped_icDeviceResource *found = jsonDatabaseGetResourceByUri(stored->uri);
+    assert_non_null(found);
+    assert_string_equal(found->value, "lazy value");
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    (void) state;
+}
+
 static void test_jsonDatabaseLoadDeviceWithBadEndpoint(void **state)
 {
     // Mock so no systemProperties database which equals no database
@@ -2476,6 +2823,25 @@ int main(int argc, const char **argv)
         cmocka_unit_test_setup_teardown(
             test_jsonDatabaseLoadDeviceWithBadEndpoint, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(test_jsonDatabaseAddDuplicateEndpoint, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(test_jsonDatabaseReplaceDevice, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseReplaceDeviceRefusals, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseReplaceDeviceThatCannotBeCachedKeepsRecord, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseReplaceDeviceThatCannotBeSavedKeepsRecord, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveResourceValueKeepsStoredMode, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveResourceModeKeepsStoredValue, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveResourceValueLazilyWritesAtCleanup, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveResourceModeLazilyWritesAtCleanup, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveResourceValueWriteFailureWritesAtCleanup, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseReplaceDeviceThatCannotBeSavedKeepsDirtyRecord, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test(test_deviceModelLoadPermissive),
         cmocka_unit_test_setup_teardown(test_restore, dummyStorageSetup, dummyStorageTeardown)};
 
