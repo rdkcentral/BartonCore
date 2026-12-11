@@ -47,7 +47,7 @@ static void test_load_all_descriptors(void **state)
 
     printf("loaded %d descriptors\n", linkedListCount(descriptors));
     linkedListIterate(descriptors, (linkedListIterateFunc) deviceDescriptorPrint, NULL);
-    assert_int_equal(linkedListCount(descriptors), 129);
+    assert_int_equal(linkedListCount(descriptors), 128);
 
     linkedListDestroy(descriptors, (linkedListItemFreeFunc) deviceDescriptorFree);
 
@@ -135,7 +135,7 @@ static void test_load_matter_descriptors(void **state)
 }
 
 /*
- * This tests the internal parser to ensure it parses all 122 zigbee device descriptors from AllowList-ZigbeeDDs.xml
+ * This tests the internal parser to ensure it parses all 121 zigbee device descriptors from AllowList-ZigbeeDDs.xml
  */
 static void test_load_zigbee_descriptors(void **state)
 {
@@ -145,7 +145,7 @@ static void test_load_zigbee_descriptors(void **state)
 
     printf("loaded %d descriptors\n", linkedListCount(descriptors));
     linkedListIterate(descriptors, (linkedListIterateFunc) deviceDescriptorPrint, NULL);
-    assert_int_equal(linkedListCount(descriptors), 122);
+    assert_int_equal(linkedListCount(descriptors), 121);
 
     linkedListDestroy(descriptors, (linkedListItemFreeFunc) deviceDescriptorFree);
 

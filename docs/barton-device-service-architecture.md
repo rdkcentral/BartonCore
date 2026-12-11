@@ -26,7 +26,6 @@ graph TD
     subgraph Drivers["Device Drivers"]
         ZD["Zigbee Drivers"]
         SBMD["SBMD Matter Drivers"]
-        HUE["Philips Hue Driver"]
         ONVIF["ONVIF Camera Driver"]
     end
 
@@ -274,7 +273,6 @@ Protocol and driver support is selected at build time with CMake options (see
 | `BCORE_MATTER` | ON | Matter Subsystem and SBMD drivers |
 | `BCORE_ZIGBEE` | ON | Zigbee Subsystem and drivers |
 | `BCORE_THREAD` | ON | Thread Subsystem |
-| `BCORE_PHILIPS_HUE` | OFF | Philips Hue driver |
 | `BCORE_ONVIF` | OFF | ONVIF camera driver |
 | `BCORE_MATTER_ENABLE_OTA_PROVIDER` | OFF | Experimental Matter OTA Provider (not yet functional) |
 | `BCORE_GEN_GIR` | OFF | GObject Introspection data generation |
@@ -336,7 +334,6 @@ The native drivers available in Barton are:
 | zigbeeLightController | lightController | `BCORE_ZIGBEE` |
 | zigbeeDoorLock | doorLock | `BCORE_ZIGBEE` |
 | zigbeeThermostat | thermostat | `BCORE_ZIGBEE` |
-| PHueDD (Philips Hue) | light | `BCORE_PHILIPS_HUE` |
 | onvifCameraDeviceDriver | camera | `BCORE_ONVIF` |
 
 Matter device types are supported via SBMD specification files (`.sbmd.js`) which are loaded at
@@ -390,7 +387,7 @@ Matter stack expects a Bluez API over dbus on Linux.
 
 Devices that are allowed to be commissioned can be controlled through an 'allow list' which
 consists of Device Descriptors for each allowed device. The DDL is primarily used for Zigbee
-devices, but the format also supports camera, Philips Hue, and Matter descriptors. Descriptors are
+devices, but the format also supports camera and Matter descriptors. Descriptors are
 located by manufacturer, model, hardware version, and firmware version. Matter descriptors must also
 contain a `<matter>` block with both `vendorId` and `productId`, otherwise the descriptor is
 rejected; these IDs are also used for OTA eligibility checks after a descriptor has been found. The list is published to a content server

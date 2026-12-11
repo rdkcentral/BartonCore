@@ -1122,15 +1122,6 @@
     <!-- Door Locks -->
 
     <!-- Integrations -->
-    <DeviceDescriptor>
-        <uuid>3b968680-64fa-11e4-ae80-14109fd4d30f</uuid>
-        <description>PhilipsHueLights</description>
-        <category>PhilipsHue</category>
-        <manufacturer>Philips</manufacturer>
-        <model>PhilipsHue</model>
-        <hardwareVersions>*</hardwareVersions>
-        <firmwareVersions>*</firmwareVersions>
-    </DeviceDescriptor>
     
     <!-- Cameras -->
     <!-- SerComm Cameras -->

@@ -48,16 +48,6 @@ file(GLOB deviceSrc "src/device/*.c")
 file(GLOB serialSrc "src/serial/*.c")
 set(SOURCES ${mainSrc} ${eventSrc} ${dbaseSrc} ${deviceSrc} ${serialSrc})
 
-# philips lights (if option set)
-if (BCORE_PHILIPS_HUE)
-    # add source files
-    file(GLOB philipSrc "deviceDrivers/philipsHue*")
-    set(SOURCES ${SOURCES} ${philipSrc})
-
-    # include philips device library
-    set(XTRA_LIBS ${XTRA_LIBS} xhPhilipsHue)
-endif()
-
 # onvif ip cameras (if option set)
 if (BCORE_ONVIF)
     # add source files (C++ driver + standalone SOAP/WS-Discovery units)

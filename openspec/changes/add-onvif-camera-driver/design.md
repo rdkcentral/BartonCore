@@ -10,7 +10,7 @@ implements the contract, so "protocol-agnostic" is unproven.
 ONVIF is an IP-camera standard whose streaming maps to the archived design's "direct / immediate
 URL" shape: no SDP/ICE negotiation — a couple of SOAP calls yield an RTSP URI. This makes it an
 ideal second technology to validate the model. Native drivers in Barton are the norm (all Zigbee
-drivers, Philips Hue) and plug into `deviceService` through the C `DeviceDriver` struct of function
+drivers) and plug into `deviceService` through the C `DeviceDriver` struct of function
 pointers; the Matter driver is the only C++ one. Discovery flows through the public API
 (`b_core_client_discover_start(["camera"], …)` → `DeviceDriver.discoverDevices` → `deviceServiceDeviceFound`).
 
@@ -70,7 +70,7 @@ camera credentials need no new infrastructure.
 The `DeviceDriver` is a C struct of function pointers with an opaque `callbackContext`. The ONVIF
 driver is a C++ class whose instance pointer is stored in `callbackContext`; each `DeviceDriver`
 callback is a static `extern "C"` thunk that casts `ctx` back to the object. Self-registration uses
-`__attribute__((constructor))` like Philips Hue. **Why not C:** the SOAP/XML/session logic benefits
+`__attribute__((constructor))`. **Why not C:** the SOAP/XML/session logic benefits
 from RAII and STL containers; the Matter driver already sets the C++ precedent. **Why not extend an
 existing base (à la `zigbeeDriverCommon`):** there is no IP-camera common layer and building one is
 out of scope (KISS).

@@ -133,9 +133,6 @@ bcore_option(NAME BCORE_MATTER
            DEFINITION BARTON_CONFIG_MATTER
            DESCRIPTION "Enable Matter support"
            ENABLE)
-bcore_option(NAME BCORE_PHILIPS_HUE
-           DEFINITION BARTON_CONFIG_PHILIPS_HUE
-           DESCRIPTION "Enable Philips Hue support")
 bcore_option(NAME BCORE_ONVIF
            DEFINITION BARTON_CONFIG_ONVIF
            DESCRIPTION "Enable ONVIF/RTSP IP camera support")

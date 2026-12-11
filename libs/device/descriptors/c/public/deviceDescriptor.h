@@ -87,10 +87,12 @@ typedef struct
 {
     DeviceVersionListType listType;
     char *format; // optional
+
     struct
     {
         icLinkedList *versionList;
         bool versionIsWildcarded;
+
         struct
         {
             char *from;
@@ -105,7 +107,7 @@ typedef enum
     CATEGORY_TYPE_UNKNOWN = 0,
     CATEGORY_TYPE_ZIGBEE,
     CATEGORY_TYPE_CAMERA,
-    CATEGORY_TYPE_PHILIPS_HUE,
+    CATEGORY_TYPE_RESERVED, /* formerly CATEGORY_TYPE_PHILIPS_HUE; keeps CATEGORY_TYPE_MATTER == 4 */
     CATEGORY_TYPE_MATTER,
 } CategoryType;
 
@@ -179,6 +181,7 @@ typedef struct
  * pointer if it is in heap.
  */
 void deviceDescriptorFree(DeviceDescriptor *dd);
+
 inline void deviceDescriptorFree__auto(DeviceDescriptor **dd)
 {
     deviceDescriptorFree(*dd);
