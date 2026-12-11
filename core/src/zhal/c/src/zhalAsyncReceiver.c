@@ -25,6 +25,7 @@
  */
 
 #include "zhalAsyncReceiver.h"
+#include "zhalEventDispatcher.h"
 #include "zhalPrivate.h"
 #include <arpa/inet.h>
 #include <cjson/cJSON.h>
@@ -39,10 +40,10 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
-#define ZHAL_EVENT_PORT            8711
+#define ZHAL_EVENT_PORT    8711
 
-#define ASYNC_RECVBUF_SIZE         (64 * 1024)
-#define STOP_WAIT_MILLIS           (250L)
+#define ASYNC_RECVBUF_SIZE (64 * 1024)
+#define STOP_WAIT_MILLIS   (250L)
 
 static pthread_t asyncThread;
 static void *asyncReceiverThreadProc(void *);
@@ -55,7 +56,6 @@ static pthread_mutex_t STARTUP_MTX = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t STARTUP_COND = PTHREAD_COND_INITIALIZER;
 
 static void *invokeIpcHandlerCallback(void *arg);
-static void *invokeEventHandlerCallback(void *arg);
 
 // the host name of the event producer
 static char *eventProducerHostname = NULL;
@@ -66,6 +66,11 @@ int zhalAsyncReceiverStart(const char *host, zhalIpcResponseHandler ipcHandler, 
     myEventHandler = eventHandler;
 
     pipe(pipeFDs);
+
+    if (eventHandler != NULL)
+    {
+        zhalEventDispatcherStart(eventHandler);
+    }
 
     initTimedWaitCond(&STARTUP_COND);
 
@@ -120,6 +125,8 @@ int zhalAsyncReceiverStop()
         // Wait for it to finish
         pthread_join(asyncThread, NULL);
     }
+
+    zhalEventDispatcherStop();
 
     // Cleanup the pipe
     if (pipeFDs[0] >= 0)
@@ -260,7 +267,7 @@ static void *asyncReceiverThreadProc(void *arg)
             }
 
             cJSON *eventType = cJSON_GetObjectItem(asyncJson, "eventType");
-            if (eventType != NULL)
+            if (cJSON_IsString(eventType))
             {
                 if (strcmp("ipcResponse", eventType->valuestring) == 0)
                 {
@@ -274,8 +281,9 @@ static void *asyncReceiverThreadProc(void *arg)
                 {
                     if (myEventHandler != NULL)
                     {
-                        createDetachedThread(invokeEventHandlerCallback, asyncJson, "zhalEventWorker");
-                        asyncJson = NULL; // the thread will clean up
+                        // events are delivered in order per device by a fixed set of worker threads
+                        zhalEventDispatcherEnqueue(asyncJson);
+                        asyncJson = NULL; // the dispatcher takes ownership
                     }
                 }
             }
@@ -306,17 +314,6 @@ static void *invokeIpcHandlerCallback(void *arg)
 {
     cJSON *json = (cJSON *) arg;
     if (myIpcHandler(json) == 0)
-    {
-        // it was not handled, so we have to free it here
-        cJSON_Delete(json);
-    }
-    return NULL;
-}
-
-static void *invokeEventHandlerCallback(void *arg)
-{
-    cJSON *json = (cJSON *) arg;
-    if (myEventHandler(json) == 0)
     {
         // it was not handled, so we have to free it here
         cJSON_Delete(json);

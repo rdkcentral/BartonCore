@@ -724,6 +724,10 @@ static bool xmit(WorkItem *item)
     int sock;
     struct sockaddr_in addr;
     int sendFlags = 0;
+#ifdef MSG_NOSIGNAL
+    // Linux has no SO_NOSIGPIPE; prevent SIGPIPE from terminating the host process on a closed socket
+    sendFlags |= MSG_NOSIGNAL;
+#endif
 
     memset(&addr, 0, sizeof(addr));
     addr.sin_family = AF_INET;

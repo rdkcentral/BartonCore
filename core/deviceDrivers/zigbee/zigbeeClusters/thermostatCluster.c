@@ -187,6 +187,12 @@ static bool handleAttributeReport(ZigbeeCluster *ctx, ReceivedAttributeReport *r
     {
         case THERMOSTAT_LOCAL_TEMPERATURE_ATTRIBUTE_ID:
         {
+            if (report->reportDataLen < 5)
+            {
+                icLogError(LOG_TAG, "Insufficient data in thermostat temperature attribute report");
+                break;
+            }
+
             int16_t temp = report->reportData[3] + (report->reportData[4] << (uint8_t) 8);
             if (thermostatCluster->callbacks->localTemperatureChanged != NULL)
             {
@@ -198,6 +204,12 @@ static bool handleAttributeReport(ZigbeeCluster *ctx, ReceivedAttributeReport *r
 
         case THERMOSTAT_OCCUPIED_HEATING_SETPOINT_ATTRIBUTE_ID:
         {
+            if (report->reportDataLen < 5)
+            {
+                icLogError(LOG_TAG, "Insufficient data in thermostat temperature attribute report");
+                break;
+            }
+
             int16_t temp = report->reportData[3] + (report->reportData[4] << (uint8_t) 8);
             if (thermostatCluster->callbacks->occupiedHeatingSetpointChanged != NULL)
             {
@@ -209,6 +221,12 @@ static bool handleAttributeReport(ZigbeeCluster *ctx, ReceivedAttributeReport *r
 
         case THERMOSTAT_OCCUPIED_COOLING_SETPOINT_ATTRIBUTE_ID:
         {
+            if (report->reportDataLen < 5)
+            {
+                icLogError(LOG_TAG, "Insufficient data in thermostat temperature attribute report");
+                break;
+            }
+
             int16_t temp = report->reportData[3] + (report->reportData[4] << (uint8_t) 8);
             if (thermostatCluster->callbacks->occupiedCoolingSetpointChanged != NULL)
             {
@@ -296,7 +314,11 @@ static bool handleClusterCommand(ZigbeeCluster *ctx, ReceivedClusterCommand *com
     if (command->mfgSpecific == true && command->mfgCode == RTCOA_MFG_ID &&
         command->commandId == LEGACY_OPERATIONAL_INFO_COMMAND_ID)
     {
-        if (thermostatCluster->callbacks->legacyOperationInfoReceived != NULL)
+        if (command->commandDataLen < 4)
+        {
+            icLogError(LOG_TAG, "Insufficient data in legacy operational info command");
+        }
+        else if (thermostatCluster->callbacks->legacyOperationInfoReceived != NULL)
         {
             uint8_t runningMode = command->commandData[0];
             bool holdOn = command->commandData[1] == 1;

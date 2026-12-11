@@ -47,6 +47,20 @@ bcore_add_cmocka_test(
         INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
 )
 
+bcore_add_cmocka_test(
+        NAME testZhalDataScrubber
+        TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/test/unit/zhalDataScrubberTest.c
+        LINK_LIBRARIES zhal
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
+bcore_add_cmocka_test(
+        NAME testZhalEventDispatcher
+        TEST_SOURCES ${CMAKE_CURRENT_SOURCE_DIR}/test/unit/zhalEventDispatcherTest.c
+        LINK_LIBRARIES zhal
+        INCLUDES ${CMAKE_CURRENT_SOURCE_DIR}/src
+)
+
 # add our test to be part of the "make manualTest"
 add_subdirectory(test)
 
