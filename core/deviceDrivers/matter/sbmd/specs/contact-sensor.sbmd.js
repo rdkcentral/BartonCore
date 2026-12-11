@@ -78,8 +78,7 @@ SbmdDriver({
                     prerequisites: [CL_BOOLEAN_STATE],
                     seed: {
                         supplements: {
-                            attributes: ['stateValue'],
-                            resources: ['1/faulted']
+                            attributes: ['stateValue']
                         },
                         handler: function (args) {
                             var tlvBase64 = args.supplements.attributes.stateValue;
@@ -91,13 +90,15 @@ SbmdDriver({
                             } else if (value === false) {
                                 faulted = 'true'; // open = faulted
                             } else {
-                                // StateValue unavailable: preserve an existing value so a reconnect
-                                // with a cold cache cannot clobber a healthy sensor; fail safe to
-                                // faulted only at commission (no value yet) so an unknown open
-                                // contact / intrusion is not missed.
-                                var existing = args.supplements.resources['1/faulted'];
-                                faulted =
-                                    existing !== null && existing !== undefined ? existing : 'true';
+                                // StateValue is expected to be cached whenever a seed runs. If it
+                                // is not, leave faulted unchanged rather than guess.
+                                return Sbmd.result()
+                                    .log(
+                                        'seed: ' +
+                                            args.deviceUuid +
+                                            ' StateValue unavailable; leaving faulted unchanged'
+                                    )
+                                    .success();
                             }
 
                             return Sbmd.result()
