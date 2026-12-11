@@ -90,8 +90,9 @@ namespace
         }
 
         // Invoke a resource's production seed handler through the real arg-building
-        // and supplement-attaching path. Returns the value of the first updateResource
-        // op, or nullopt when the seed writes nothing. attrValue == nullopt models an
+        // and supplement-attaching path. Returns the value of its updateResource op, or
+        // nullopt when the seed writes nothing; fails the test if the update targets
+        // another endpoint or resource, or if there is more than one. attrValue == nullopt models an
         // attribute missing from the cache; resourceValue is the resource's existing
         // value for seeds that declare it as a supplement.
         std::optional<std::string> SeedUpdateValue(const SbmdDriver &driver,
@@ -143,15 +144,30 @@ namespace
                 return std::nullopt;
             }
 
+            std::optional<std::string> value;
+
             for (const auto &op : result->ops)
             {
-                if (std::holds_alternative<ResultOp::UpdateResource>(op.data))
+                if (!std::holds_alternative<ResultOp::UpdateResource>(op.data))
                 {
-                    return std::get<ResultOp::UpdateResource>(op.data).value;
+                    continue;
                 }
+
+                const auto &update = std::get<ResultOp::UpdateResource>(op.data);
+
+                // The seed must update the resource it was invoked for, exactly once.
+                EXPECT_EQ(update.endpoint, std::optional<std::string>(endpointId)) << "for " << resourceId;
+                EXPECT_EQ(update.resource, resourceId);
+
+                if (value.has_value())
+                {
+                    ADD_FAILURE() << "Seed wrote more than one update for " << endpointId << "/" << resourceId;
+                }
+
+                value = update.value;
             }
 
-            return std::nullopt;
+            return value;
         }
     };
 
