@@ -313,7 +313,7 @@ int zhalGetSystemStatus(zhalSystemStatus *status)
                 }
                 else
                 {
-                    icLogError(LOG_TAG, "%s: invalid data in networkKey (%s)", __FUNCTION__, item->valuestring);
+                    icLogError(LOG_TAG, "%s: invalid data in networkKey", __FUNCTION__);
                     result = -1;
                     break;
                 }

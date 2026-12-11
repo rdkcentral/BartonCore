@@ -24,9 +24,9 @@
  * Created by Thomas Lea on 9/19/16.
  */
 
-#include "zhalDataScrubber.h"
 #include "zhalEventHandler.h"
 #include "jsonHelper/jsonHelper.h"
+#include "zhalDataScrubber.h"
 #include "zhalPrivate.h"
 #include <cjson/cJSON.h>
 #include <icConcurrent/threadUtils.h>
@@ -118,9 +118,10 @@ static void handleClusterCommandReceived(cJSON *event)
 
     uint64_t eui64 = 0;
 
-    if (eui64Json == NULL || sourceEndpointJson == NULL || profileIdJson == NULL || directionJson == NULL ||
+    if (!cJSON_IsString(eui64Json) || sourceEndpointJson == NULL || profileIdJson == NULL || directionJson == NULL ||
         clusterIdJson == NULL || commandIdJson == NULL || mfgSpecificJson == NULL || mfgCodeJson == NULL ||
-        seqNumJson == NULL || apsSeqNumJson == NULL || rssiJson == NULL || lqiJson == NULL || encodedBufJson == NULL)
+        seqNumJson == NULL || apsSeqNumJson == NULL || rssiJson == NULL || lqiJson == NULL ||
+        !cJSON_IsString(encodedBufJson))
     {
         icLogError(LOG_TAG, "handleClusterCommandReceived: received incomplete event JSON");
     }
@@ -168,8 +169,8 @@ static void handleAttributeReportReceived(cJSON *event)
     cJSON *lqiJson = cJSON_GetObjectItem(event, "lqi");
     cJSON *mfgCodeJson = cJSON_GetObjectItem(event, "mfgCode");
 
-    if (eui64Json == NULL || sourceEndpointJson == NULL || clusterIdJson == NULL || encodedBufJson == NULL ||
-        rssiJson == NULL || lqiJson == NULL)
+    if (!cJSON_IsString(eui64Json) || sourceEndpointJson == NULL || clusterIdJson == NULL ||
+        !cJSON_IsString(encodedBufJson) || rssiJson == NULL || lqiJson == NULL)
     {
         icLogError(LOG_TAG, "handleAttributeReportReceived: received incomplete event JSON");
     }
@@ -209,7 +210,8 @@ static OtaUpgradeEvent *parseOtaUpgradeMessageEventJson(cJSON *event)
 
     cJSON *sentStatusJson = cJSON_GetObjectItem(event, "sentStatus");
 
-    if (otaEventTypeJson == NULL || eui64Json == NULL || timestampJson == NULL || encodedBufJson == NULL)
+    if (otaEventTypeJson == NULL || !cJSON_IsString(eui64Json) || timestampJson == NULL ||
+        !cJSON_IsString(encodedBufJson))
     {
         icLogError(LOG_TAG, "%s: received incomplete event JSON", __func__);
         return NULL;
@@ -371,7 +373,7 @@ static void handleDeviceCommunicationSucceededEventReceived(cJSON *event)
 {
     cJSON *eui64Json = cJSON_GetObjectItem(event, "eui64");
 
-    if (eui64Json == NULL)
+    if (!cJSON_IsString(eui64Json))
     {
         icLogError(LOG_TAG, "handleDeviceCommunicationSucceededEventReceived: received incomplete event JSON");
     }
@@ -388,7 +390,7 @@ static void handleDeviceCommunicationFailedEventRecieved(cJSON *event)
 {
     cJSON *eui64Json = cJSON_GetObjectItem(event, "eui64");
 
-    if (eui64Json == NULL)
+    if (!cJSON_IsString(eui64Json))
     {
         icLogError(LOG_TAG, "%s: received incomplete event JSON", __FUNCTION__);
     }
@@ -406,7 +408,7 @@ static void handleDeviceAnnounced(cJSON *event)
     cJSON *eui64Json = cJSON_GetObjectItem(event, "eui64");
     cJSON *deviceTypeJson = cJSON_GetObjectItem(event, "deviceType");
     cJSON *powerSourceJson = cJSON_GetObjectItem(event, "powerSource");
-    if (eui64Json != NULL && deviceTypeJson != NULL && powerSourceJson != NULL)
+    if (cJSON_IsString(eui64Json) && cJSON_IsString(deviceTypeJson) && cJSON_IsString(powerSourceJson))
     {
         uint64_t eui64;
         sscanf(eui64Json->valuestring, "%016" PRIx64, &eui64);
@@ -439,7 +441,7 @@ static void handleDeviceRejoinedEventReceived(cJSON *event)
 {
     cJSON *eui64Json = cJSON_GetObjectItem(event, "eui64");
     cJSON *isSecureJson = cJSON_GetObjectItem(event, "isSecure");
-    if (eui64Json != NULL && isSecureJson != NULL)
+    if (cJSON_IsString(eui64Json) && isSecureJson != NULL)
     {
         uint64_t eui64;
         sscanf(eui64Json->valuestring, "%016" PRIx64, &eui64);
@@ -458,7 +460,7 @@ static void handleLinkKeyUpdatedEventReceived(cJSON *event)
 {
     cJSON *eui64Json = cJSON_GetObjectItem(event, "eui64");
     cJSON *isUsingHashBasedKeyJson = cJSON_GetObjectItem(event, "isUsingHashBasedKey");
-    if (eui64Json != NULL)
+    if (cJSON_IsString(eui64Json))
     {
         uint64_t eui64;
         sscanf(eui64Json->valuestring, "%016" PRIx64, &eui64);
@@ -502,7 +504,7 @@ static void handleBeaconEventReceived(cJSON *event)
     cJSON *hasRouterCapacityJson = cJSON_GetObjectItem(event, "hasRouterCapacity");
     cJSON *depthJson = cJSON_GetObjectItem(event, "depth");
 
-    if (eui64Json == NULL || panIdJson == NULL || isOpenJson == NULL || hasEndDeviceCapacityJson == NULL ||
+    if (!cJSON_IsString(eui64Json) || panIdJson == NULL || isOpenJson == NULL || hasEndDeviceCapacityJson == NULL ||
         hasRouterCapacityJson == NULL || depthJson == NULL)
     {
         icLogError(LOG_TAG, "%s: received incomplete event JSON", __func__);
@@ -537,7 +539,7 @@ int zhalHandleEvent(cJSON *event)
     scoped_generic char *filteredEventString = zhalFilterJsonForLog(event);
 
     cJSON *eventType = cJSON_GetObjectItem(event, "eventType");
-    if (eventType == NULL)
+    if (!cJSON_IsString(eventType))
     {
         icLogError(LOG_TAG, "Invalid event received (missing eventType): %s", filteredEventString);
         return 0;
@@ -553,7 +555,7 @@ int zhalHandleEvent(cJSON *event)
              getCallbacks()->networkConfigChanged != NULL)
     {
         cJSON *data = cJSON_GetObjectItem(event, "networkConfigData");
-        if (data != NULL)
+        if (cJSON_IsString(data))
         {
             getCallbacks()->networkConfigChanged(callbackContext, data->valuestring);
         }
@@ -565,7 +567,7 @@ int zhalHandleEvent(cJSON *event)
     else if (strcmp(eventType->valuestring, "deviceJoined") == 0 && getCallbacks()->deviceJoined != NULL)
     {
         cJSON *data = cJSON_GetObjectItem(event, "eui64");
-        if (data != NULL)
+        if (cJSON_IsString(data))
         {
             uint64_t eui64;
             sscanf(data->valuestring, "%016" PRIx64, &eui64);
@@ -583,7 +585,7 @@ int zhalHandleEvent(cJSON *event)
     else if (strcmp(eventType->valuestring, "apsAckFailure") == 0 && getCallbacks()->apsAckFailure != NULL)
     {
         cJSON *data = cJSON_GetObjectItem(event, "eui64");
-        if (data != NULL)
+        if (cJSON_IsString(data))
         {
             uint64_t eui64;
             sscanf(data->valuestring, "%016" PRIx64, &eui64);

@@ -309,6 +309,13 @@ static bool handleClusterCommand(ZigbeeCluster *ctx, ReceivedClusterCommand *com
 
     AlarmsCluster *alarmsCluster = (AlarmsCluster *) ctx;
 
+    if ((command->commandId == ALARMS_ALARM_COMMAND_ID || command->commandId == ALARMS_CLEAR_ALARM_COMMAND_ID) &&
+        command->commandDataLen < 3)
+    {
+        icLogError(LOG_TAG, "%s: insufficient data in alarm command 0x%02x", __FUNCTION__, command->commandId);
+        return false;
+    }
+
     switch (command->commandId)
     {
         case ALARMS_ALARM_COMMAND_ID:

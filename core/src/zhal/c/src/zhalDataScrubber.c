@@ -25,12 +25,17 @@
  * Created by Raiyan Chowdhury on 2/21/25.
  */
 
-#include <pthread.h>
-#include <icUtil/regexUtils.h>
 #include "zhalDataScrubber.h"
+#include <icUtil/regexUtils.h>
+#include <pthread.h>
 
 REGEX_SIMPLE_REPLACER(NETWORK_CONFIG_DATA_REPLACER, "\"networkConfigData\":\"\\([^\"]*\\)\"", NULL, "<REDACTED>");
-static RegexReplacer *SENSITIVE_DATA_REPLACERS[] = { &NETWORK_CONFIG_DATA_REPLACER, NULL };
+REGEX_SIMPLE_REPLACER(NET_KEY_REPLACER, "\"netKey\":\"\\([^\"]*\\)\"", NULL, "<REDACTED>");
+REGEX_SIMPLE_REPLACER(NETWORK_KEY_REPLACER, "\"networkKey\":\"\\([^\"]*\\)\"", NULL, "<REDACTED>");
+static RegexReplacer *SENSITIVE_DATA_REPLACERS[] = {&NETWORK_CONFIG_DATA_REPLACER,
+                                                    &NET_KEY_REPLACER,
+                                                    &NETWORK_KEY_REPLACER,
+                                                    NULL};
 
 static pthread_once_t init_once = PTHREAD_ONCE_INIT;
 
