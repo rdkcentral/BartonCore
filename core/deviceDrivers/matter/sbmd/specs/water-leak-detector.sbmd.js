@@ -78,8 +78,7 @@ SbmdDriver({
                     prerequisites: [CL_BOOLEAN_STATE],
                     seed: {
                         supplements: {
-                            attributes: ['stateValue'],
-                            resources: ['1/faulted']
+                            attributes: ['stateValue']
                         },
                         handler: function (args) {
                             var tlvBase64 = args.supplements.attributes.stateValue;
@@ -91,14 +90,15 @@ SbmdDriver({
                             } else if (value === false) {
                                 faulted = 'false'; // no water = not faulted
                             } else {
-                                // StateValue unavailable: preserve an existing value so a reconnect
-                                // with a cold cache cannot clear a real leak; default to not-faulted
-                                // only at commission (no value yet) to avoid a false leak alarm.
-                                var existing = args.supplements.resources['1/faulted'];
-                                faulted =
-                                    existing !== null && existing !== undefined
-                                        ? existing
-                                        : 'false';
+                                // StateValue is expected to be cached whenever a seed runs. If it
+                                // is not, leave faulted unchanged rather than guess.
+                                return Sbmd.result()
+                                    .log(
+                                        'seed: ' +
+                                            args.deviceUuid +
+                                            ' StateValue unavailable; leaving faulted unchanged'
+                                    )
+                                    .success();
                             }
 
                             return Sbmd.result()

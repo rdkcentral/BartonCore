@@ -487,7 +487,7 @@ endpoints: {
 | `modes` | string[] | no | Access modes. See below. |
 | `prerequisites` | string[] | no | Alias names that must be satisfied before the resource is created (see [4.3 Aliases](#43-aliases)). Default: none (always created). |
 | `optional` | boolean | no | Controls behavior when `prerequisites` are not met. If `false` (default), commissioning **fails**. If `true`, the resource is **silently skipped**. Has no effect without `prerequisites`. |
-| `seed` | object \| function | no | Initialization handler, run on device discovery and each Barton startup. |
+| `seed` | object \| function | no | Initialization handler, run on device discovery and on every synchronize (each Barton startup and each reconnect). |
 | `read` | object \| function | no | Read handler (for readable resources). |
 | `write` | object \| function | no | Write handler. Object form `{ supplements, handler }` for pre-fetched data; bare function otherwise. |
 | `execute` | object \| function | no | Execute handler (for `type: "function"` resources). Object form `{ supplements, handler }` for pre-fetched data; bare function otherwise. |
@@ -548,10 +548,24 @@ so `modes` is not needed. You may still include opt-out modes such as
 
 **Seed vs Read**
 
-- `seed` runs when the device is first discovered **and** each time Barton
-  starts up, to synchronize the resource value from device attributes (missed
-  events during downtime may have left the cached value stale). After seeding,
-  reads return the cached value and do not invoke a handler.
+- `seed` runs when the device is first discovered **and** on every
+  synchronize (each Barton startup and each reconnect), to synchronize the
+  resource value from device attributes (missed events during downtime may have
+  left the cached value stale). A synchronize runs only after the device's
+  subscription has delivered its first report, so the cache holds every
+  attribute the device reported; after a reconnect it can briefly hold the
+  pre-outage values, and the attribute handlers apply the device's next report.
+  An attribute supplement is still `null` when the device does not support the
+  attribute or its cluster, or reported an error for it instead of a value, and
+  a nullable attribute can decode to `null` (for example, a door lock's
+  `LockState` when the lock does not know its state). Handle `null` explicitly
+  rather than mapping it to a default. After seeding, reads return the cached
+  value and do not invoke a handler.
+
+  Because `seed` re-runs on every synchronize, a seed for a resource with no
+  backing attribute (for example, a fault set only by events) must not reset it
+  to a default each time. Read the resource's own value via
+  `supplements.resources` and keep it when present.
 - `read` runs on **every** read request. Use this for resources that must
   always fetch a fresh value from the device.
 
@@ -715,9 +729,9 @@ A handler can inspect which trigger field is present to determine the context.
 
 | Field | Type | Present when invoked as | Description |
 |---|---|---|---|
-| `args.attribute` | `{ clusterId, attributeId, value, alias }` | attribute handler | The attribute that triggered the handler. `value` is the decoded attribute value. `alias` is the alias name if the handler was registered via `aliases`, otherwise `null`. |
+| `args.attribute` | `{ clusterId, attributeId, tlvBase64 }` | attribute handler | The attribute that triggered the handler. `tlvBase64` is the base64-encoded TLV attribute value; decode it with `Sbmd.Tlv.decode()`. |
 | `args.event` | `{ clusterId, eventId, tlvBase64 }` | event handler | The event that triggered the handler. `tlvBase64` is the base64-encoded TLV event payload; decode it with `Sbmd.Tlv.decode()`. Payload-less events (those with no TLV payload) are **not dispatched** — the handler is never invoked for them — so `tlvBase64` is always present when a handler runs. A struct payload decodes to an object keyed by each field's numeric TLV context tag (access by tag number, e.g. `decoded[0]` for context tag 0); a single scalar payload decodes to the value directly. |
-| `args.command` | `{ clusterId, commandId, data, alias }` | command handler | The command that triggered the handler. `data` is the decoded command payload. `alias` is the alias name if registered via `aliases`, otherwise `null`. |
+| `args.command` | `{ clusterId, commandId, tlvBase64 }` | command handler | The command that triggered the handler. `tlvBase64` is the base64-encoded TLV command payload; decode it with `Sbmd.Tlv.decode()`. |
 | `args.response` | `{ clusterId, commandId, data }` | command response handler | The response to a pending `requestCommand`. `data` is the base64-encoded TLV payload, or `null`. |
 | `args.resource` | `{ resourceId, input }` | resource handler (read/write/execute/seed) | The resource being operated on. `input` is the write value or execute argument (string), `null` for reads. |
 
@@ -747,7 +761,7 @@ with the originating handler. They receive the following additional fields:
 
 | Handler type | Trigger field | Typical use |
 |---|---|---|
-| `seed` handler | `args.resource` | Resource initialization from device attributes (runs on discovery and startup). |
+| `seed` handler | `args.resource` | Resource initialization from device attributes (runs on discovery and on every synchronize). |
 | `read` handler | `args.resource` | Fetch fresh value for a resource read. |
 | `write` handler | `args.resource` | Translate a Barton write into a Matter attribute write or command. |
 | `execute` handler | `args.resource` | Translate a Barton execute into a Matter command invoke. |
@@ -860,7 +874,7 @@ commandHandlers: {
 
 function handleUserCommandResponses(args) {
   return Sbmd.result()
-    .dataModel.updateResource(EP_LOCK, RES_USER_COMMAND_RESULT, JSON.stringify(args.command.data))
+    .dataModel.updateResource(EP_LOCK, RES_USER_COMMAND_RESULT, JSON.stringify(Sbmd.Tlv.decode(args.command.tlvBase64)))
     .success();
 }
 ```
@@ -996,7 +1010,7 @@ Read a Matter attribute from the device. Completion is deferred to the
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `onResponse` | function | yes | Response handler. Receives `args.attribute` (`{ clusterId, attributeId, value }`) and `args.handlerContext`. Must end with an explicit terminal. |
+| `onResponse` | function | yes | Response handler. Receives `args.attribute` (`{ clusterId, attributeId, value }`, where `value` is the base64-encoded TLV; decode with `Sbmd.Tlv.decode()`) and `args.handlerContext`. Must end with an explicit terminal. |
 | `onError` | function | yes | Error handler. Receives `args.error` (`{ message, type, matterCode }`) and `args.handlerContext`. Must end with an explicit terminal. |
 | `context` | any | no | Arbitrary data forwarded to both handlers via `args.handlerContext`. |
 | `timeoutMs` | number | no | Read timeout in milliseconds. Overrides `matter.defaultTimeoutMs`. |
@@ -1442,12 +1456,12 @@ function writeCurrentLevel(args) {
 
 function handleOnOffAttribute(args) {
   return Sbmd.result()
-    .dataModel.updateResource(EP_LIGHT, RES_IS_ON, (args.attribute.value === true) ? "true" : "false")
+    .dataModel.updateResource(EP_LIGHT, RES_IS_ON, (Sbmd.Tlv.decode(args.attribute.tlvBase64) === true) ? "true" : "false")
     .success();
 }
 
 function handleCurrentLevelAttribute(args) {
-  var percent = Math.round(args.attribute.value / 254 * 100);
+  var percent = Math.round(Sbmd.Tlv.decode(args.attribute.tlvBase64) / 254 * 100);
 
   return Sbmd.result()
     .dataModel.updateResource(EP_LIGHT, RES_CURRENT_LEVEL, percent.toString())
@@ -1509,7 +1523,7 @@ SbmdDriver({
       attributeId: 0x0000,
       handler: function (args) {
         return Sbmd.result()
-          .dataModel.updateResource("1", "isOn", args.attribute.value ? "true" : "false")
+          .dataModel.updateResource("1", "isOn", Sbmd.Tlv.decode(args.attribute.tlvBase64) ? "true" : "false")
           .success();
       },
     },
@@ -1568,7 +1582,7 @@ SbmdDriver({
 function lightHandler(args) {
   if (args.attribute) {
     return Sbmd.result()
-      .dataModel.updateResource("1", "isOn", args.attribute.value ? "true" : "false")
+      .dataModel.updateResource("1", "isOn", Sbmd.Tlv.decode(args.attribute.tlvBase64) ? "true" : "false")
       .success();
   }
 
@@ -1857,11 +1871,18 @@ SbmdDriver({
 // ---------------------------------------------------------------------------
 
 function seedLockedResource(args) {
-  var value = args.supplements.attributes.lockState;
-  var isLocked = (value === 1);
+  var tlvBase64 = args.supplements.attributes.lockState;
+  var value = tlvBase64 !== null ? Sbmd.Tlv.decode(tlvBase64) : null;
 
+  // Leave locked unchanged rather than guess if lockState is unavailable or
+  // null (LockState is nullable: null means the lock does not know its state).
+  if (value === null || value === undefined) {
+    return Sbmd.result().success();
+  }
+
+  // LockState: 1 = Locked.
   return Sbmd.result()
-    .dataModel.updateResource(EP_LOCK, RES_LOCKED, isLocked ? "true" : "false")
+    .dataModel.updateResource(EP_LOCK, RES_LOCKED, (value === 1) ? "true" : "false")
     .success();
 }
 
@@ -1905,26 +1926,33 @@ function executeLockAction(args) {
 // ---------------------------------------------------------------------------
 
 function handleLockStateAttribute(args) {
-  var isLocked = (args.attribute.value === 1);
+  var value = Sbmd.Tlv.decode(args.attribute.tlvBase64);
+
+  // LockState is nullable: null means the lock does not know its state, so
+  // leave locked unchanged rather than report the door unlocked.
+  if (value === null) {
+    return Sbmd.result().success();
+  }
 
   // This handler is included as an example of a handler with a single alias.
   // This overall lock example should not really do this since the state
   // of the locked resource is managed by seed initially, then by events.
   return Sbmd.result()
-    .dataModel.updateResource(EP_LOCK, RES_LOCKED, isLocked ? "true" : "false")
+    .dataModel.updateResource(EP_LOCK, RES_LOCKED, (value === 1) ? "true" : "false")
     .success();
 }
 
 function handleActuatorAttributes(args) {
   var currentLocked = args.supplements.resources[EP_LOCK + "/" + RES_LOCKED];
+  var value = Sbmd.Tlv.decode(args.attribute.tlvBase64);
 
   if (args.attribute.attributeId === ATTR_ACTUATOR_ENABLED) {
     return Sbmd.result()
-      .dataModel.updateResource(EP_LOCK, RES_ACTUATOR_ENABLED, args.attribute.value ? "true" : "false")
+      .dataModel.updateResource(EP_LOCK, RES_ACTUATOR_ENABLED, value ? "true" : "false")
       .success();
   } else if (args.attribute.attributeId === ATTR_DOOR_STATE) {
     return Sbmd.result()
-      .dataModel.updateResource(EP_LOCK, RES_DOOR_STATE, String(args.attribute.value))
+      .dataModel.updateResource(EP_LOCK, RES_DOOR_STATE, String(value))
       .log("doorState changed while locked=" + currentLocked)
       .success();
   }
@@ -1991,7 +2019,7 @@ function handleLockEventCatchAll(args) {
 // ---------------------------------------------------------------------------
 
 function handleGetCredentialStatusResponse(args) {
-  var response = args.command.data;
+  var response = Sbmd.Tlv.decode(args.command.tlvBase64);
   var credRules = args.supplements.attributes.credentialRulesSupport;
 
   return Sbmd.result()
@@ -2002,7 +2030,7 @@ function handleGetCredentialStatusResponse(args) {
 
 function handleUserCommandResponses(args) {
   return Sbmd.result()
-    .dataModel.updateResource(EP_LOCK, RES_USER_COMMAND_RESULT, JSON.stringify(args.command.data))
+    .dataModel.updateResource(EP_LOCK, RES_USER_COMMAND_RESULT, JSON.stringify(Sbmd.Tlv.decode(args.command.tlvBase64)))
     .success();
 }
 
