@@ -110,13 +110,22 @@ void updateResource(const char *deviceUuid,
                     const char *newValue,
                     cJSON *metadata);
 
-void setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value);
+/**
+ * Set a metadata value on a device or endpoint. On a change, the value is persisted, then a
+ * metadata-updated event is sent and the managing driver is notified.
+ *
+ * Metadata is not for secrets. Values are stored unencrypted and can appear in logs and
+ * events. Store credentials in a resource with RESOURCE_MODE_SENSITIVE instead.
+ *
+ * @return true if the value was saved or was already set to this value, false otherwise
+ */
+bool setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value);
 char *getMetadata(const char *deviceUuid, const char *endpointId, const char *name);
 bool deviceServiceRemoveMetadata(const char *deviceUuid, const char *endpointId, const char *name);
-void setBooleanMetadata(const char *deviceUuid, const char *endpointId, const char *name, bool value);
+bool setBooleanMetadata(const char *deviceUuid, const char *endpointId, const char *name, bool value);
 bool getBooleanMetadata(const char *deviceUuid, const char *endpointId, const char *name);
 cJSON *getJsonMetadata(const char *deviceUuid, const char *endpointId, const char *name);
-void setJsonMetadata(const char *deviceUuid, const char *endpointId, const char *name, cJSON *value);
+bool setJsonMetadata(const char *deviceUuid, const char *endpointId, const char *name, cJSON *value);
 void deviceServiceProcessDeviceDescriptors();
 void timeZoneChanged(const char *timeZone);
 void processDenylistedDevices(const char *propValue);

@@ -67,10 +67,12 @@ void updateResource(const char *deviceUuid,
                                                    metaStr});
 }
 
-void setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value)
+bool setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value)
 {
     barton::test::g_setMetadataCalls.push_back(
         {deviceUuid ? deviceUuid : "", endpointId ? endpointId : "", name ? name : "", value ? value : ""});
+
+    return true;
 }
 
 bool deviceServiceSetMetadata(const char *uri, const char *value)

@@ -44,6 +44,12 @@ bcore_add_cmocka_test(
         sendDiscoveryStoppedEvent
         sendRecoveryStoppedEvent
         deviceDescriptorsListIsReady
+        jsonDatabaseIsUriAccessible
+        jsonDatabaseGetMetadataByUri
+        jsonDatabaseSaveMetadata
+        jsonDatabaseGetDeviceById
+        deviceDriverManagerGetDeviceDriver
+        sendMetadataUpdatedEvent
     LINK_LIBRARIES BartonCoreStatic
     INCLUDES ${PRIVATE_API_INCLUDES} ${CMAKE_CURRENT_SOURCE_DIR}/src
 )

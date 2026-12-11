@@ -76,6 +76,7 @@ char *__wrap_simpleProtectConfigData(const char *namespace, const char *dataToPr
 char *__wrap_simpleUnprotectConfigData(const char *namespace, const char *protectedData);
 static icDevice *createDummyDevice();
 static icDevice *createCorruptedDummyDevice();
+static char *dummyStorageGet(const char *namespace, const char *key);
 static void dummyStoragePut(const char *namespace, const char *key, const char *value);
 
 static void assertDevicesEqual(icDevice *device1, icDevice *device2);
@@ -1408,6 +1409,155 @@ static void test_jsonDatabaseSaveMetadata(void **state)
     (void) state;
 }
 
+static void test_jsonDatabaseSaveMetadataFailureLeavesCacheUnchanged(void **state)
+{
+    // mock so no systemProperties database which equals no database
+    will_return(__wrap_storageLoadJSON, NULL);
+    /// mock initialization of systemProperties database
+    will_return(__wrap_storageSave, true);
+
+    assert_true(jsonDatabaseInitialize());
+
+    icDevice *device = createDummyDevice();
+
+    // Mock saving the device
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseAddDevice(device));
+
+    icDeviceEndpoint *endpoint = linkedListGetElementAt(device->endpoints, 0);
+    icDeviceMetadata *existing = linkedListGetElementAt(endpoint->metadata, 0);
+    scoped_generic char *originalValue = strdup(existing->value);
+
+    // A failed write of a changed value keeps the old value in the cache
+    icDeviceMetadata *changed = metadataClone(existing);
+    free(changed->value);
+    changed->value = strdup("changedValue");
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseSaveMetadata(changed));
+
+    icDeviceMetadata *foundMetadata = jsonDatabaseGetMetadataByUri(changed->uri);
+    assert_non_null(foundMetadata);
+    assert_string_equal(foundMetadata->value, originalValue);
+    metadataDestroy(foundMetadata);
+
+    // Retrying the failed change writes it out
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseSaveMetadata(changed));
+    foundMetadata = jsonDatabaseGetMetadataByUri(changed->uri);
+    assert_non_null(foundMetadata);
+    assert_string_equal(foundMetadata->value, "changedValue");
+    metadataDestroy(foundMetadata);
+
+    // Fail another change after the device was last saved, so shutdown below can check the dirty flag
+    free(changed->value);
+    changed->value = strdup("secondChange");
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseSaveMetadata(changed));
+    foundMetadata = jsonDatabaseGetMetadataByUri(changed->uri);
+    assert_non_null(foundMetadata);
+    assert_string_equal(foundMetadata->value, "changedValue");
+    metadataDestroy(foundMetadata);
+    metadataDestroy(changed);
+
+    // A failed write of new endpoint or device metadata adds nothing to the cache
+    icDevice *foundDevice = jsonDatabaseGetDeviceById(device->uuid);
+    icDeviceEndpoint *foundEndpoint = linkedListGetElementAt(foundDevice->endpoints, 0);
+    uint16_t endpointMetadataCount = linkedListCount(foundEndpoint->metadata);
+    uint16_t deviceMetadataCount = linkedListCount(foundDevice->metadata);
+    deviceDestroy(foundDevice);
+
+    icDeviceMetadata *newEndpointMetadata = createEndpointMetadata(endpoint, "newEndpointMetadata", "value");
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseSaveMetadata(newEndpointMetadata));
+    assert_null(jsonDatabaseGetMetadataByUri(newEndpointMetadata->uri));
+
+    icDeviceMetadata *newDeviceMetadata = createDeviceMetadata(device, "newDeviceMetadata", "value");
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseSaveMetadata(newDeviceMetadata));
+    assert_null(jsonDatabaseGetMetadataByUri(newDeviceMetadata->uri));
+
+    // Metadata whose URI doesn't match its id can't be indexed, so it is not added or saved
+    icDeviceMetadata *mismatchedMetadata = calloc(1, sizeof(icDeviceMetadata));
+    mismatchedMetadata->deviceUuid = strdup(device->uuid);
+    mismatchedMetadata->id = strdup("mismatchedId");
+    mismatchedMetadata->value = strdup("value");
+    mismatchedMetadata->uri = metadataUriCreate(device->uuid, NULL, "otherId");
+    assert_false(jsonDatabaseSaveMetadata(mismatchedMetadata));
+    assert_null(jsonDatabaseGetMetadataByUri(mismatchedMetadata->uri));
+    metadataDestroy(mismatchedMetadata);
+
+    foundDevice = jsonDatabaseGetDeviceById(device->uuid);
+    foundEndpoint = linkedListGetElementAt(foundDevice->endpoints, 0);
+    assert_int_equal(linkedListCount(foundEndpoint->metadata), endpointMetadataCount);
+    assert_int_equal(linkedListCount(foundDevice->metadata), deviceMetadataCount);
+    deviceDestroy(foundDevice);
+
+    // Metadata for an endpoint the device doesn't have is not saved
+    icDeviceMetadata *missingEndpointMetadata = calloc(1, sizeof(icDeviceMetadata));
+    missingEndpointMetadata->deviceUuid = strdup(device->uuid);
+    missingEndpointMetadata->endpointId = strdup("noSuchEndpoint");
+    missingEndpointMetadata->id = strdup("someMetadata");
+    missingEndpointMetadata->value = strdup("value");
+    missingEndpointMetadata->uri = metadataUriCreate(device->uuid, "noSuchEndpoint", "someMetadata");
+    assert_false(jsonDatabaseSaveMetadata(missingEndpointMetadata));
+    metadataDestroy(missingEndpointMetadata);
+
+    // Mock writing system properties
+    will_return(__wrap_storageSave, true);
+    // The failed saves must not leave the device dirty, so device will not get written
+    jsonDatabaseCleanup(true);
+
+    // We still own devices after we call add
+    deviceDestroy(device);
+
+    (void) state;
+}
+
+static void test_jsonDatabaseSaveMetadataFailureKeepsPendingLazySave(void **state)
+{
+    // mock so no systemProperties database which equals no database
+    will_return(__wrap_storageLoadJSON, NULL);
+    /// mock initialization of systemProperties database
+    will_return(__wrap_storageSave, true);
+
+    assert_true(jsonDatabaseInitialize());
+
+    icDevice *device = createDummyDevice();
+
+    // Mock saving the device
+    will_return(__wrap_storageSave, true);
+    assert_true(jsonDatabaseAddDevice(device));
+
+    // A lazy resource save marks the device dirty without writing it out
+    icDeviceResource *resource = resourceClone(linkedListGetElementAt(device->resources, 0));
+    free(resource->value);
+    resource->value = strdup("lazyResourceValue");
+    resource->mode |= RESOURCE_MODE_LAZY_SAVE_NEXT;
+    assert_true(jsonDatabaseSaveResource(resource));
+
+    // A failed metadata save must not drop that pending change
+    icDeviceMetadata *rejected = createDeviceMetadata(device, "rejectedMetadata", "rejectedValue");
+    will_return(__wrap_storageSave, false);
+    assert_false(jsonDatabaseSaveMetadata(rejected));
+
+    // Mock writing system properties and the device, which must still be dirty
+    will_return(__wrap_storageSave, true);
+    will_return(__wrap_storageSave, true);
+    jsonDatabaseCleanup(true);
+
+    // "devicedb" is the jsonDatabase storage namespace
+    scoped_generic char *saved = dummyStorageGet("devicedb", device->uuid);
+    assert_non_null(saved);
+    assert_non_null(strstr(saved, "lazyResourceValue"));
+    assert_null(strstr(saved, "rejectedValue"));
+
+    resourceDestroy(resource);
+    // We still own devices after we call add
+    deviceDestroy(device);
+
+    (void) state;
+}
+
 static void test_jsonDatabaseGetDeviceByOtherUris(void **state)
 {
     // mock so no systemProperties database which equals no database
@@ -2461,6 +2611,10 @@ int main(int argc, const char **argv)
         cmocka_unit_test_setup_teardown(test_jsonDatabaseGetMetadataByUri, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(test_jsonDatabaseRemoveMetadataByUri, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(test_jsonDatabaseSaveMetadata, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveMetadataFailureLeavesCacheUnchanged, dummyStorageSetup, dummyStorageTeardown),
+        cmocka_unit_test_setup_teardown(
+            test_jsonDatabaseSaveMetadataFailureKeepsPendingLazySave, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(test_jsonDatabaseGetDeviceByOtherUris, dummyStorageSetup, dummyStorageTeardown),
         cmocka_unit_test_setup_teardown(
             test_jsonDatabaseGetEndpointByOtherUris, dummyStorageSetup, dummyStorageTeardown),

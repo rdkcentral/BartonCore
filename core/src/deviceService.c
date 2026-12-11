@@ -2947,7 +2947,7 @@ void updateResource(const char *deviceUuid,
     resourceDestroy(resource);
 }
 
-void setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value)
+bool setMetadata(const char *deviceUuid, const char *endpointId, const char *name, const char *value)
 {
     icLogDebug(LOG_TAG,
                "%s: deviceUuid=%s, endpointId=%s, name=%s, value=%s",
@@ -2960,7 +2960,8 @@ void setMetadata(const char *deviceUuid, const char *endpointId, const char *nam
     if (deviceUuid == NULL || name == NULL || value == NULL)
     {
         icLogWarn(LOG_TAG, "%s invalid args", __func__);
-        return;
+
+        return false;
     }
 
     // first lets get any previous value and compare.  If they are not different, we dont need to do anything.
@@ -2995,7 +2996,14 @@ void setMetadata(const char *deviceUuid, const char *endpointId, const char *nam
 
     if (doSave)
     {
-        jsonDatabaseSaveMetadata(metadata);
+        if (!jsonDatabaseSaveMetadata(metadata))
+        {
+            icLogError(LOG_TAG, "%s: failed to save metadata %s", __func__, metadataUri);
+            metadataDestroy(metadata);
+
+            return false;
+        }
+
         sendMetadataUpdatedEvent(metadata);
 
         scoped_icDevice *device = jsonDatabaseGetDeviceById(metadata->deviceUuid);
@@ -3024,6 +3032,8 @@ void setMetadata(const char *deviceUuid, const char *endpointId, const char *nam
     }
 
     metadataDestroy(metadata);
+
+    return true;
 }
 
 /*
@@ -3075,9 +3085,9 @@ bool deviceServiceRemoveMetadata(const char *deviceUuid, const char *endpointId,
     return retVal;
 }
 
-void setBooleanMetadata(const char *deviceUuid, const char *endpointId, const char *name, bool value)
+bool setBooleanMetadata(const char *deviceUuid, const char *endpointId, const char *name, bool value)
 {
-    setMetadata(deviceUuid, endpointId, name, value ? "true" : "false");
+    return setMetadata(deviceUuid, endpointId, name, value ? "true" : "false");
 }
 
 bool getBooleanMetadata(const char *deviceUuid, const char *endpointId, const char *name)
@@ -3095,10 +3105,11 @@ bool getBooleanMetadata(const char *deviceUuid, const char *endpointId, const ch
     return result;
 }
 
-void setJsonMetadata(const char *deviceUuid, const char *endpointId, const char *name, cJSON *value)
+bool setJsonMetadata(const char *deviceUuid, const char *endpointId, const char *name, cJSON *value)
 {
     scoped_generic char *stringvalue = cJSON_Print(value);
-    setMetadata(deviceUuid, endpointId, name, (const char *) stringvalue);
+
+    return setMetadata(deviceUuid, endpointId, name, (const char *) stringvalue);
 }
 
 /*
@@ -4272,8 +4283,8 @@ bool deviceServiceSetMetadata(const char *uri, const char *value)
             free(endpointId);
             endpointId = NULL;
         }
-        setMetadata(deviceId, endpointId, name, value);
-        result = true;
+
+        result = setMetadata(deviceId, endpointId, name, value);
     }
 
     return result;
